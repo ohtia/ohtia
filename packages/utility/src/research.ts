@@ -102,6 +102,13 @@ import {
   manuscriptSaveIntent,
   type ManuscriptSchema,
 } from "./manuscript-revisions.js";
+import {
+  applyPrivateNoteCommand,
+  privateNoteIntent,
+  privateNoteIntentHash,
+  privateNoteReceiptResult,
+  type PrivateNoteSchema,
+} from "./private-notes.js";
 
 export interface ResearchSchema
   extends
@@ -110,7 +117,8 @@ export interface ResearchSchema
     AgentPreferenceSchema,
     ThesisProfileSchema,
     ResearchStageSchema,
-    ManuscriptSchema {
+    ManuscriptSchema,
+    PrivateNoteSchema {
   intervention_events: PlanEventRow;
   continuations: ContinuationRow;
   intervention_limits: InterventionLimitsRow;
@@ -321,6 +329,8 @@ const payloadKeys = {
   "stage.transition": ["projectId", "stageId", "expectedRevision", "decision"],
   "manuscript.create": ["projectId", "title"],
   "manuscript.save": ["projectId", "draftId", "expectedRevisionId", "saveReason", "markdown"],
+  "privateNote.create": ["projectId", "title", "body", "reference"],
+  "privateNote.save": ["projectId", "noteId", "expectedSequence", "title", "body", "reference"],
   "project.confirmSetup": ["proposalId"],
   "project.rejectSetup": ["proposalId"],
   "conversation.start": ["projectId", "content"],
@@ -383,6 +393,23 @@ export async function applyResearchCommand(
         )
           return failure("invalid_message");
         hex = manuscriptIntentHash(projectId, manuscriptSaveIntent(input.payload));
+        break;
+      }
+      case "privateNote.create":
+      case "privateNote.save": {
+        const keys = payloadKeys[input.command];
+        if (
+          Object.keys(input.payload).length !== keys.length ||
+          !keys.every((key) => Object.hasOwn(input.payload, key)) ||
+          !isEntityId(input.payload.projectId) ||
+          typeof input.payload.title !== "string" ||
+          typeof input.payload.body !== "string"
+        )
+          return failure("invalid_message");
+        hex = privateNoteIntentHash(
+          input.payload.projectId,
+          privateNoteIntent(input.command, input.payload),
+        );
         break;
       }
       default:
@@ -709,6 +736,13 @@ export async function applyResearchCommand(
       result = saved.value;
       break;
     }
+    case "privateNote.create":
+    case "privateNote.save": {
+      const saved = await applyPrivateNoteCommand(db, input, now);
+      if (!saved.ok) return saved;
+      result = saved.value;
+      break;
+    }
     case "stage.transition": {
       const recorded = await applyStageTransition(db, input.payload, input.operationId, now);
       if (!recorded.ok) return recorded;
@@ -963,6 +997,8 @@ export async function researchReceiptResult(
   receipt: Pick<ResearchSchema["command_receipts"], "command" | "result_id" | "operation_id">,
 ): Promise<ResearchResult> {
   const resultId = identifier(receipt.result_id);
+  if (receipt.command === "privateNote.create" || receipt.command === "privateNote.save")
+    return privateNoteReceiptResult(db, receipt.command, receipt.result_id);
   if (receipt.command === "manuscript.create" || receipt.command === "manuscript.save")
     return manuscriptReceiptResult(db, receipt.command, receipt.operation_id, receipt.result_id);
   if (receipt.command === "stage.transition")

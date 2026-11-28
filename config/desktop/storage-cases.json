@@ -49,7 +49,8 @@
     "packaged-project-rename",
     "packaged-thesis-profile",
     "packaged-research-stage",
-    "packaged-manuscript-revisions"
+    "packaged-manuscript-revisions",
+    "packaged-private-notes"
   ],
   "interruption_points": ["checkpoint", "before", "after", "intent-before", "intent-after"]
 }

@@ -28,7 +28,8 @@ a {
   color: var(--content-primary);
 }
 .primitive-field input,
-.primitive-field select {
+.primitive-field select,
+.primitive-field textarea {
   font: inherit;
   color: var(--content-primary);
   background: var(--surface-page);
@@ -134,6 +135,7 @@ a {
   .primitive-link,
   .primitive-field input,
   .primitive-field select,
+  .primitive-field textarea,
   .primitive-dialog,
   .primitive-tooltip,
   .primitive-popover,

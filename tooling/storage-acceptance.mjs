@@ -1200,6 +1200,7 @@ try {
   record("packaged-thesis-profile", research.profile);
   record("packaged-research-stage", research.stage);
   record("packaged-manuscript-revisions", research.manuscripts);
+  record("packaged-private-notes", research.notes);
   enterPhase("verify-packaged-project-rename", ".project-selector-button");
   record(
     "packaged-project-rename",

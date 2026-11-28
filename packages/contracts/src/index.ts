@@ -32,3 +32,4 @@ export * from "./thesis-profile.js";
 export * from "./research-stage.js";
 
 export * from "./manuscript.js";
+export * from "./private-note.js";

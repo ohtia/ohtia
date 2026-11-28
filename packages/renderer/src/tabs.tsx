@@ -1,4 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { LucideGlyph } from "./iconography.js";
+import { Tooltip } from "./layers.js";
 export interface TabItem {
   id: string;
   label: string;
@@ -113,15 +115,18 @@ export function Tabs({
               {item.label}
             </button>
             {item.closeLabel && (
-              <button
-                type="button"
-                aria-label={item.closeLabel}
-                onClick={() => {
-                  onClose?.(item.id);
-                }}
-              >
-                {item.closeLabel}
-              </button>
+              <Tooltip label={item.closeLabel}>
+                <button
+                  type="button"
+                  className="workspace-tab-close"
+                  aria-label={item.closeLabel}
+                  onClick={() => {
+                    onClose?.(item.id);
+                  }}
+                >
+                  <LucideGlyph name="x" size={16} />
+                </button>
+              </Tooltip>
             )}
           </div>
         ))}

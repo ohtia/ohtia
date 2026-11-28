@@ -2,6 +2,7 @@
 import { expect } from "@playwright/test";
 import { desktopChannels, encodeProfileContent } from "../packages/contracts/dist/index.js";
 import { verifyPackagedManuscripts } from "./manuscript-revision-acceptance.mjs";
+import { verifyPackagedPrivateNotes } from "./private-note-acceptance.mjs";
 import { verifyPackagedResearchStage } from "./research-stage-acceptance.mjs";
 import { originalTitle, otherTitle, selectProject } from "./project-rename-acceptance.mjs";
 
@@ -109,6 +110,12 @@ export async function verifyPackagedThesisProfile(application, page, projects) {
       subscriptionId,
       profileRevisionId: result.saved.value.resultId,
     });
+    // Notes keep the original project selected for the manuscript check that follows.
+    const notes = await verifyPackagedPrivateNotes(page, {
+      projectId,
+      otherProjectId,
+      subscriptionId,
+    });
     const manuscripts = await verifyPackagedManuscripts(page, {
       projectId,
       otherProjectId,
@@ -116,6 +123,7 @@ export async function verifyPackagedThesisProfile(application, page, projects) {
     });
     return {
       manuscripts,
+      notes,
       profile: { unsetProfile: true, scopedRead: true, exactRevision: true, durableReceipt: true },
       stage,
     };

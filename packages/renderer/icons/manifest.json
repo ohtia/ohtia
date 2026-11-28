@@ -444,6 +444,12 @@
       "sha256": "0e77cfe4f01b8fbaf36f05ba93b618b6bf93f00370ef5641d3a4522eeb8954e6"
     },
     {
+      "name": "sticky-note",
+      "file": "sticky-note.svg",
+      "archive_member": "package/icons/sticky-note.svg",
+      "sha256": "499e564d640c7800c85383956ce58acc045d5b17808ce2c6497f1e50d292e448"
+    },
+    {
       "name": "sun",
       "file": "sun.svg",
       "archive_member": "package/icons/sun.svg",

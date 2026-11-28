@@ -7,6 +7,7 @@ import { ConversationSpecimen } from "./conversation-specimen.js";
 import { CharacterSpecimen } from "./character-specimen.js";
 import { ThesisProfileSpecimen } from "./thesis-profile-specimen.js";
 import { NavigatorSpecimen } from "./navigator-specimen.js";
+import { PrivateNoteSpecimen } from "./private-note-specimen.js";
 import { ResearchSpecimen } from "./research-specimen.js";
 import { WorkspaceSpecimen, ScopedWorkspaceSpecimen } from "./workspace-specimen.js";
 import { CommandSpecimens } from "./command-specimens.js";
@@ -424,6 +425,8 @@ createRoot(root).render(
     <ThesisProfileSpecimen />
   ) : screen === "navigator" ? (
     <NavigatorSpecimen />
+  ) : screen === "private-note" ? (
+    <PrivateNoteSpecimen />
   ) : screen === "workspace" ? (
     <WorkspaceSpecimen />
   ) : screen === "scoped-workspace" ? (

@@ -326,6 +326,11 @@ import {
   historySchema as projectSubtitleHistorySchema,
   objects as projectSubtitleObjects,
 } from "./migrations/0043_project_subtitle.mjs";
+import {
+  up as privateNoteMigration,
+  tables as privateNoteTables,
+  objects as privateNoteObjects,
+} from "./migrations/0044_private_notes.mjs";
 
 interface PresentationReceiptRow extends Omit<Receipt, "value"> {
   feature: PresentationFeature;
@@ -494,6 +499,7 @@ const names = [
   "0041_manuscript_revisions",
   "0042_openrouter_requests",
   "0043_project_subtitle",
+  "0044_private_notes",
 ] as const;
 const target = names.length;
 const targetName = migrationTarget();
@@ -732,6 +738,7 @@ function compatibility(db: Database.Database, artifacts: readonly Artifact[]): n
     ...(revision >= 39 ? Object.keys(thesisProfileTables) : []),
     ...(revision >= 40 ? Object.keys(researchStageTables) : []),
     ...(revision >= 41 ? Object.keys(manuscriptTables) : []),
+    ...(revision >= 44 ? Object.keys(privateNoteTables) : []),
   ].sort();
   if (JSON.stringify(tables.map((row) => row.name)) !== JSON.stringify(expected))
     throw new Error("Unexpected source schema.");
@@ -992,6 +999,7 @@ function compatibility(db: Database.Database, artifacts: readonly Artifact[]): n
     ...(revision >= 39 ? Object.entries(thesisProfileTables) : []),
     ...(revision >= 40 ? Object.entries(researchStageTables) : []),
     ...(revision >= 41 ? Object.entries(manuscriptTables) : []),
+    ...(revision >= 44 ? Object.entries(privateNoteTables) : []),
     ...(revision >= 27 ? Object.entries(handoffTables) : []),
     ...(revision >= 31 ? [["usage_reports", usageReports]] : []),
     ...(revision >= 34
@@ -1058,6 +1066,7 @@ function compatibility(db: Database.Database, artifacts: readonly Artifact[]): n
                 ...(revision >= 41 ? manuscriptObjects : {}),
                 ...(revision >= 42 ? openrouterObjects : {}),
                 ...(revision >= 43 ? projectSubtitleObjects : {}),
+                ...(revision >= 44 ? privateNoteObjects : {}),
               }
             : researchObjects,
         ).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -1515,6 +1524,7 @@ export class DurableStore {
                 "0041_manuscript_revisions": { up: manuscriptMigration },
                 "0042_openrouter_requests": { up: openrouterRequests },
                 "0043_project_subtitle": { up: projectSubtitleMigration },
+                "0044_private_notes": { up: privateNoteMigration },
               }),
           },
         });
@@ -3305,7 +3315,12 @@ export class DurableStore {
         "task.cancelAll": { event_name: "ohtia.task.cancel_all_requested" },
         "usagePause.resume": { event_name: "ohtia.usage_pause.resume_requested" },
       } as const;
-      if (command.command !== "manuscript.create" && command.command !== "manuscript.save")
+      if (
+        command.command !== "manuscript.create" &&
+        command.command !== "manuscript.save" &&
+        command.command !== "privateNote.create" &&
+        command.command !== "privateNote.save"
+      )
         this.researchDiagnostic(events[command.command]);
     } else {
       this.researchFailure(outcome.error.code);

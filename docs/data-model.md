@@ -1,7 +1,7 @@
 ---
 type: Specification
 title: "Data model"
-description: "Source entities, research-project relationships, and versioned project titles, thesis profiles, stage decisions and Markdown manuscripts in SQLite."
+description: "Source entities, research-project relationships, and versioned project titles, thesis profiles, stage decisions, private notes and Markdown manuscripts in SQLite."
 generated:
   by: claude-code/claude-opus-5-5
 verified:
@@ -213,6 +213,18 @@ Each append-only decision stores its UUIDv7, project, stage, committed stage rev
 The first entry expects an empty stage sequence. Reopening expects the exact current stage revision and a reference to its recorded completion. Both compare the selected profile revision with the current profile inside the transaction. A reopening points to the prior completion and exposes that decision’s profile revision and artifact versions as affected outputs alongside the next-review condition. The earlier decision retains its exact evidence and coverage. Reopening records a new human decision and preserves the underlying artifacts and profile revisions. The [version-bound research review decision](adr/adr-0035-version-bound-research-review.md) governs how confirmation applies to those versions.
 
 SQLite enforces the project/stage predecessor, per-project and per-stage order, profile and artifact ownership, immutable history and matching receipt. The utility commits the decision, artifact links and receipt together. The operation identity binds the original payload without the window subscription. A replay returns the original decision, and a changed payload conflicts. The scoped port exposes the snapshot through `stage.read` and one exact revision through `stage.history`. The explicit `stage.transition` command and `stage.receipt` use the same intent. A `researchStage` subscription event carries the project-wide decision sequence after a commit.
+
+## Private notes
+
+A private note is a short plain-text note that the researcher writes in one research project. It belongs to that project and is distinct from Project memory entries, the manuscript, the thesis profile, stage records and conversation messages. Its content is never part of agent context, Project memory or any request to a connected provider, and saving it changes no other research record ([PRIN-002, PRIN-004 and PRIN-013](product-definition.md#product-principles)). A setup-confirmed thesis can hold notes before it has any sources.
+
+Each `private_notes` row has a UUIDv7, its owning project and a current pointer to one of its revisions. A project owns zero or more notes; a note has one or more revisions and exactly one current revision. Each immutable `private_note_revisions` row has a UUIDv7, its note, a positive sequence number within the note, its immediate predecessor, the title, the body, the optional reference, the researcher as the observed local author of the title and body, the application-observed save instant and a durable command receipt. SQLite requires the current pointer and every predecessor to belong to the same note, and the note and its reference to belong to the same project.
+
+The title is one line of 1 to 200 Unicode code points, without leading or trailing whitespace. The body holds up to 20,000 Unicode code points and may be empty; it keeps its line breaks. Neither field admits control characters other than line feed and tab in the body. Text is stored in NFC. The optional reference resolves to one saved researcher conversation message or one complete agent reply in the same project at its immutable message revision, as with stage records. The researcher selects it, and the data service checks that it resolves before saving. A revision carries at most one reference.
+
+Creating a note installs the note and its first revision in one transaction. A save names the note and its expected current sequence, compares it in the write transaction and appends the next revision with the complete title, body and reference. A stale sequence rejects the save without changing confirmed history. An accepted save with identical values appends a revision. The revision, the new current pointer and the receipt commit together. Reusing the operation identity with the equivalent payload reconciles to the original receipt and revision; a different payload conflicts. Notes are listed by the save instant of their current revision, newest first, then by descending identity.
+
+This increment creates, edits and reopens notes. Deleting a note, reordering notes and any other destructive action need their own retention contract first. See [the bounded application port](application-port.md#research-operations-and-text-parts) for the scoped reads, saves and receipts.
 
 ## Manuscripts and revisions
 

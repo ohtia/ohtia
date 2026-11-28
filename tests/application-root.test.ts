@@ -3648,3 +3648,144 @@ it("keeps active profile input and a submitted save across conversation observat
     revisionId: revision.revisionId,
   });
 });
+
+it("opens private notes from Project contents in closable tabs and guards their pending input", async () => {
+  const t = raceFixture();
+  const registrations = vi.spyOn(PendingProjectWork.prototype, "register");
+  const noteId = "01a223e3-b342-7f91-bc32-61504115c4ff";
+  const noteRevision = (projectId: string, sequence: number, title = "Questions") => ({
+    projectId,
+    noteId,
+    revisionId: `01a223e3-b342-7f91-bc32-6150411500${String(sequence).padStart(2, "0")}`,
+    sequence,
+    parentRevisionId:
+      sequence === 1
+        ? null
+        : `01a223e3-b342-7f91-bc32-6150411500${String(sequence - 1).padStart(2, "0")}`,
+    title,
+    reference: null,
+    savedAt: "2026-11-27T10:00:00.000Z",
+    bodySha256: createHash("sha256").update("").digest("hex"),
+    author: "researcher" as const,
+  });
+  let receive: ((notice: Outcome<ResearchEvent>) => void) | undefined;
+  const list = vi.fn(({ projectId }: { projectId: string }) => {
+    const revision = noteRevision(projectId, 1);
+    return call({
+      ok: true,
+      value: {
+        projectId,
+        notes: [
+          {
+            noteId,
+            revisionId: revision.revisionId,
+            title: revision.title,
+            sequence: 1,
+            savedAt: revision.savedAt,
+          },
+        ],
+        next: null,
+        hasMore: false,
+      },
+    });
+  });
+  const read = vi.fn(({ projectId }: { projectId: string }) =>
+    call({ ok: true, value: { revision: noteRevision(projectId, 1), body: "" } }),
+  );
+  const save = vi.fn(() => call(failure("storage_failed")));
+  const create = vi.fn(() => call(failure("storage_failed")));
+  Object.assign(t.port, {
+    subscribeResearch: (_scope: ResearchScope, listener: typeof receive) => {
+      receive = listener;
+      return {
+        ready: Promise.resolve({ ok: true, value: { subscriptionId: "research-1" } }),
+        dispose() {},
+      };
+    },
+    listPrivateNotes: list,
+    readPrivateNote: read,
+    savePrivateNote: save,
+    createPrivateNote: create,
+  });
+  await mount(t);
+  const { button, activate, change } = profileHelpers();
+  const workspace = container.querySelector(".workspace")!;
+  const explorer = workspace.querySelector(".project-explorer")!;
+  const group = button(explorer, message("en-US", "privateNote.group"));
+  expect(group.getAttribute("aria-expanded")).toBe("true");
+  await activate(group);
+  expect(group.getAttribute("aria-expanded")).toBe("false");
+  await activate(group);
+  const tablist = () => workspace.querySelector('[role="tablist"]')!;
+  await activate(
+    button(
+      explorer,
+      `Questions${message("en-US", "privateNote.edited", { date: "Nov 27, 2026" })}`,
+    ),
+  );
+  expect(button(tablist(), "Questions").getAttribute("aria-selected")).toBe("true");
+  const note = () => workspace.querySelector(".private-note")!;
+  expect(note().textContent).toContain(message("en-US", "privateNote.privacy"));
+  expect(explorer.querySelector('[aria-current="true"]')?.textContent).toContain("Questions");
+  // A change from another window rereads the open note.
+  read.mockImplementationOnce(({ projectId }: { projectId: string }) =>
+    call({ ok: true, value: { revision: noteRevision(projectId, 2, "Renamed"), body: "" } }),
+  );
+  await act(async () =>
+    receive?.({
+      ok: true,
+      value: { kind: "changed", record: "privateNote", id: t.ids[0]!, revision: 2 },
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(note().querySelector<HTMLInputElement>("input")?.value).toBe("Renamed"),
+  );
+  // A clean tab closes at once and its left neighbor, the Manuscript tab, takes the selection.
+  await activate(button(tablist(), "Close Renamed"));
+  expect(workspace.querySelector(".private-note")).toBeNull();
+  expect(
+    button(tablist(), message("en-US", "manuscript.collection")).getAttribute("aria-selected"),
+  ).toBe("true");
+
+  await activate(button(explorer, message("en-US", "privateNote.new")));
+  expect(
+    button(tablist(), message("en-US", "privateNote.newTab")).getAttribute("aria-selected"),
+  ).toBe("true");
+  await change(note().querySelector("input")!, "Draft idea");
+  await activate(button(tablist(), `Close ${message("en-US", "privateNote.newTab")}`));
+  let dialog = document.querySelector("dialog[open]")!;
+  expect(dialog.textContent).toContain(message("en-US", "privateNote.closePrompt"));
+  await activate(button(dialog, message("en-US", "privateNote.keepOpen")));
+  expect(note().querySelector<HTMLInputElement>("input")?.value).toBe("Draft idea");
+  await activate(button(tablist(), `Close ${message("en-US", "privateNote.newTab")}`));
+  dialog = document.querySelector("dialog[open]")!;
+  await activate(button(dialog, message("en-US", "privateNote.saveClose")));
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(dialog.textContent).toContain(message("en-US", "privateNote.closeFailed"));
+  expect(note().textContent).toContain(message("en-US", "privateNote.saveFailed"));
+
+  // Leaving the project asks about the pending note, and discarding lets it go.
+  const guard = registrations.mock.contexts.at(-1) as PendingProjectWork;
+  const lease = registrations.mock.calls.at(-1)![0];
+  await activate(button(dialog, message("en-US", "privateNote.discardClose")));
+  await activate(button(explorer, message("en-US", "privateNote.new")));
+  await change(note().querySelector("textarea")!, "Unsaved text");
+  const first = deferred<Awaited<ReturnType<PendingProjectWork["evaluate"]>>>();
+  await act(async () => {
+    void guard.evaluate(lease).then(first.resolve);
+  });
+  dialog = document.querySelector("dialog[open]")!;
+  expect(dialog.textContent).toContain(message("en-US", "privateNote.leavePrompt"));
+  await activate(button(dialog, message("en-US", "privateNote.keepEditing")));
+  expect(await first.promise).toEqual({ status: "keep_open" });
+  const second = deferred<Awaited<ReturnType<PendingProjectWork["evaluate"]>>>();
+  await act(async () => {
+    void guard.evaluate(lease).then(second.resolve);
+  });
+  dialog = document.querySelector("dialog[open]")!;
+  await activate(button(dialog, message("en-US", "privateNote.saveLeave")));
+  expect(dialog.textContent).toContain(message("en-US", "privateNote.leaveFailed"));
+  await activate(button(dialog, message("en-US", "privateNote.discardLeave")));
+  expect(await second.promise).toMatchObject({ status: "safe_to_detach" });
+  expect(workspace.querySelector(".private-note")).toBeNull();
+});

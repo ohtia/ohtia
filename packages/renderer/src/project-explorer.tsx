@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { message, type InterfaceLocale, type ProjectRecord } from "@ohtia/contracts";
+import { formatDate, message, type InterfaceLocale, type ProjectRecord } from "@ohtia/contracts";
 import { conversationName } from "./conversation-history.js";
 import { LucideGlyph } from "./iconography.js";
 import { Tooltip } from "./layers.js";
@@ -13,6 +13,20 @@ import {
 } from "./manuscript-outline.js";
 import type { useManuscripts } from "./manuscript-view.js";
 import { profileSectionIds, type ProfileSection } from "./thesis-profile-fields.js";
+import type { NoteList } from "./private-notes-controller.js";
+
+/** The explorer's view of the project's private notes. */
+export interface ExplorerNotes {
+  readonly list: NoteList;
+  /** The note whose tab is selected. */
+  readonly current: string | undefined;
+  /** Saved notes whose open tab holds unsaved input. */
+  readonly pending: ReadonlySet<string>;
+  readonly open: (noteId: string) => void;
+  readonly create: () => void;
+  readonly retry: () => void;
+  readonly more: () => void;
+}
 
 /** The explorer's view of the project's research profile. */
 export interface ExplorerProfile {
@@ -24,8 +38,8 @@ export interface ExplorerProfile {
   readonly open: (section?: ProfileSection) => void;
 }
 
-type Group = "conversations" | "materials";
-const initialGroups = { conversations: false, materials: true };
+type Group = "conversations" | "materials" | "notes";
+const initialGroups = { conversations: false, materials: true, notes: true };
 
 interface OutlineControls {
   readonly collapsed: ReadonlySet<string> | undefined;
@@ -174,6 +188,7 @@ export function ProjectExplorer({
   activeHeading,
   headingLanguage,
   openManuscript,
+  notes,
 }: {
   readonly collections: ProjectCollections;
   readonly project: ProjectRecord | undefined;
@@ -190,6 +205,7 @@ export function ProjectExplorer({
   /** Writing language of the manuscript revision that supplied the headings. */
   readonly headingLanguage?: string | undefined;
   readonly openManuscript?: (headingId?: string) => void;
+  readonly notes?: ExplorerNotes | undefined;
 }) {
   const { scope, conversations } = useSyncExternalStore(
     collections.subscribe,
@@ -262,6 +278,7 @@ export function ProjectExplorer({
   const [profileFolded, setProfileFolded] = useState<ReadonlySet<string>>(() => new Set());
   const profileExpanded = !!projectId && !profileFolded.has(projectId);
   const manuscriptDisclosure = useRef<HTMLButtonElement>(null);
+  const notesDisclosure = useRef<HTMLButtonElement>(null);
   const disclosure = useRef<HTMLButtonElement>(null);
   const pageTrigger = useRef<HTMLButtonElement>(null);
   const pageFocus = useRef<{ readonly projectId: string; readonly trigger: HTMLButtonElement }>(
@@ -515,6 +532,113 @@ export function ProjectExplorer({
             <p className="project-explorer-status">{message(locale, "setup.explorer")}</p>
           </div>
         </li>
+        {confirmed && notes && (
+          <li>
+            <button
+              type="button"
+              className="project-explorer-control primitive-button primitive-quiet"
+              aria-expanded={groups.notes}
+              aria-controls={`${id}-notes`}
+              ref={notesDisclosure}
+              onClick={() => {
+                toggle("notes");
+              }}
+            >
+              <GroupDisclosureGlyph expanded={groups.notes} />
+              <LucideGlyph name="sticky-note" size={16} />
+              {message(locale, "privateNote.group")}
+            </button>
+            <div className="project-explorer-group" id={`${id}-notes`} hidden={!groups.notes}>
+              <ul
+                className="project-explorer-list"
+                aria-busy={notes.list.loadingMore || undefined}
+                role="list"
+              >
+                <li>
+                  <button
+                    type="button"
+                    className="project-explorer-control primitive-button primitive-quiet"
+                    onClick={notes.create}
+                  >
+                    <LucideGlyph name="plus" size={16} />
+                    {message(locale, "privateNote.new")}
+                  </button>
+                </li>
+                {notes.list.rows.map((row) => (
+                  <li key={row.noteId}>
+                    <button
+                      type="button"
+                      className="project-explorer-control project-explorer-note primitive-button primitive-quiet"
+                      aria-current={row.noteId === notes.current || undefined}
+                      onClick={() => {
+                        notes.open(row.noteId);
+                      }}
+                    >
+                      <span className="project-explorer-note-text">
+                        <bdi>{row.title}</bdi>
+                        <span className="project-explorer-note-meta">
+                          {notes.pending.has(row.noteId)
+                            ? message(locale, "privateNote.unsaved")
+                            : message(locale, "privateNote.edited", {
+                                date: formatDate(locale, new Date(row.savedAt), {
+                                  dateStyle: "medium",
+                                }),
+                              })}
+                        </span>
+                      </span>
+                      {row.noteId === notes.current && <LucideGlyph name="check" size={16} />}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <p role="status" className="project-explorer-status">
+                {notes.list.status === "loading"
+                  ? message(locale, "privateNote.listLoading")
+                  : notes.list.loadingMore
+                    ? message(locale, "privateNote.moreLoading")
+                    : notes.list.status === "ready" && notes.list.rows.length === 0
+                      ? message(locale, "privateNote.none")
+                      : null}
+              </p>
+              {(notes.list.status === "failed" || notes.list.moreFailed) && (
+                <>
+                  <p className="conversation-notice danger" role="alert">
+                    <LucideGlyph name="octagon-alert" size={16} />
+                    {message(
+                      locale,
+                      notes.list.status === "failed"
+                        ? "privateNote.listFailed"
+                        : "privateNote.moreFailed",
+                    )}
+                  </p>
+                  <button
+                    type="button"
+                    className="primitive-button"
+                    onClick={() => {
+                      notesDisclosure.current?.focus();
+                      if (notes.list.status === "failed") notes.retry();
+                      else notes.more();
+                    }}
+                  >
+                    {message(locale, "taskNotice.tryAgain")}
+                  </button>
+                </>
+              )}
+              {notes.list.status === "ready" && notes.list.next && !notes.list.moreFailed && (
+                <button
+                  type="button"
+                  className="primitive-button"
+                  aria-disabled={notes.list.loadingMore || undefined}
+                  onClick={() => {
+                    if (!notes.list.loadingMore) notes.more();
+                  }}
+                >
+                  {message(locale, "privateNote.loadMore")}
+                </button>
+              )}
+            </div>
+          </li>
+        )}
         {confirmed && (
           <li>
             <button
