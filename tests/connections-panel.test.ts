@@ -585,6 +585,8 @@ it("confirms the first default model inline with the complete stored catalog", a
   expect(selector.value).toBe("Second model");
   expect(selector.dataset.modelValue).toBe("second");
   expect(document.activeElement).toBe(selector);
+  // The chosen text is selected, so typing starts a new search.
+  expect([selector.selectionStart, selector.selectionEnd]).toEqual([0, "Second model".length]);
   const actions = group.closest(".connection-row")?.querySelector(".connection-actions");
   expect(actions?.textContent).toContain("Test connection");
   expect(group.compareDocumentPosition(actions!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -2593,6 +2595,97 @@ describe("agent rows in Settings › Agents", () => {
       expect(input.getAttribute("aria-expanded")).toBe("false");
       expect(input.value).toBe("Sol");
       expect(replace).toHaveBeenCalledOnce();
+    });
+
+    it("selects the field's text after a choice or Escape, so typing starts a new search", async () => {
+      let t!: ReturnType<typeof render>;
+      const replace = vi.fn((_operation: string, choice: ReplaceAgentPreference) => {
+        const chosen = chatgpt.find((model) => model.id === choice.model)!;
+        void t.update(
+          [
+            {
+              ...defaultRow,
+              revision: choice.expectedRevision + 1,
+              model: chosen.id,
+              modelName: chosen.name,
+            },
+          ],
+          "default",
+        );
+        return call({ resultId: "019a8000-0000-7000-8000-000000000001" });
+      });
+      t = render([defaultRow], {
+        list: list(() => ({ chatgpt, anthropic })),
+        replace: replace as unknown as FoundationPort["replaceAgentPreference"],
+      });
+      await t.mount();
+      const scope = defaults(t.container);
+      const input = await openModels(scope);
+      const selected = () => [input.selectionStart, input.selectionEnd];
+      /** Types over the current selection, or at the caret, as a keystroke does. */
+      const keystroke = (text: string) =>
+        act(async () => {
+          input.setRangeText(text, input.selectionStart!, input.selectionEnd!, "end");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      // Enter on an option.
+      await type(input, "sol");
+      await press(input, "Enter");
+      expect(replace).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe("Sol");
+      expect(selected()).toEqual([0, 3]);
+      // Typing right away starts a new search instead of appending to the name.
+      await keystroke("caf");
+      expect(input.value).toBe("caf");
+      expect(listedModels(input)).toEqual(["Café Noir", "Brew"]);
+      // Escape.
+      await press(input, "Escape");
+      expect(input.value).toBe("Sol");
+      expect(selected()).toEqual([0, 3]);
+      await keystroke("bre");
+      expect(listedModels(input)).toEqual(["Brew"]);
+      // A click on an option.
+      await type(input, "caf");
+      await act(async () => {
+        modelList(input)!.querySelector<HTMLElement>('[data-model-option="cafe-1"]')!.click();
+      });
+      expect(replace).toHaveBeenCalledTimes(2);
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe("Café Noir");
+      expect(selected()).toEqual([0, "Café Noir".length]);
+      // Choosing the confirmed model again closes the list and selects too, without a save.
+      await keystroke("noir");
+      await press(input, "Enter");
+      expect(replace).toHaveBeenCalledTimes(2);
+      expect(input.getAttribute("aria-expanded")).toBe("false");
+      expect(selected()).toEqual([0, "Café Noir".length]);
+      // Leaving the field closes the list without selecting.
+      await keystroke("x");
+      await act(async () => {
+        input.blur();
+      });
+      expect(input.value).toBe("Café Noir");
+      expect(input.selectionStart).toBe(input.selectionEnd);
+      // A save that later changes the text does not select it again.
+      const outcome = Promise.withResolvers<ReturnType<typeof failure>>();
+      replace.mockImplementationOnce(
+        () => ({ result: outcome.promise, cancel() {} }) as unknown as ReturnType<typeof call>,
+      );
+      await openModels(scope);
+      await keystroke("sol");
+      await press(input, "Enter");
+      expect(input.value).toBe("Sol");
+      expect(selected()).toEqual([0, 3]);
+      await act(async () => {
+        input.setSelectionRange(3, 3);
+      });
+      await act(async () => {
+        outcome.resolve(failure("storage_failed"));
+      });
+      expect(input.value).toBe("Café Noir");
+      expect(document.activeElement).toBe(input);
+      expect(input.selectionStart).toBe(input.selectionEnd);
     });
 
     it.each([
