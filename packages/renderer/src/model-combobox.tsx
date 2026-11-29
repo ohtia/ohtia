@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { message, type InterfaceLocale } from "@ohtia/contracts";
 
 /** One choosable entry; `detail` is the secondary line that tells same-named models apart. */
@@ -73,6 +81,15 @@ export function ModelCombobox({
   const [query, setQuery] = useState("");
   const [activeValue, setActiveValue] = useState<string>();
   const list = useRef<HTMLDivElement>(null);
+  // A choice or Escape selects the closed text, as focusing the field does, so typing starts anew.
+  // It runs before paint, once the field shows the closed text.
+  const selectOnClose = useRef(false);
+  useLayoutEffect(() => {
+    if (open || !selectOnClose.current) return;
+    selectOnClose.current = false;
+    const field = document.getElementById(id);
+    if (field instanceof HTMLInputElement && field === document.activeElement) field.select();
+  }, [open, id]);
   const composing = useRef(false);
   // As in the command palette: Linux IBus Hangul delivers no keydown while composing, so the first
   // ordinary keydown after an unannounced compositionend belongs to the composition, and Windows
@@ -130,6 +147,7 @@ export function ModelCombobox({
   }, [empty]);
   const choose = (option: ModelChoice | undefined) => {
     if (!option || option.disabled || locked) return;
+    selectOnClose.current = true;
     close();
     if (option.value !== value) onChoose(option.value);
   };
@@ -221,6 +239,7 @@ export function ModelCombobox({
             if (!event.repeat && !confirmingEnter.current && !endingKey) choose(active);
           } else if (event.key === "Escape" && open) {
             event.preventDefault();
+            selectOnClose.current = true;
             close();
           }
         }}
