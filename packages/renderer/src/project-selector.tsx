@@ -83,6 +83,34 @@ export function ProjectSelector({
     setOpen(true);
     void controller.load();
   };
+  const request = state.selectorRequest;
+  const mountedRequest = useRef(request.revision);
+  const showRequested = useRef(show);
+  useLayoutEffect(() => {
+    showRequested.current = show;
+  });
+  useEffect(() => {
+    if (request.revision === mountedRequest.current) return;
+    const open = request.open;
+    // Open project and Close project land here once a closing dialog has restored its own focus.
+    let frame = 0;
+    const attempt = (remaining: number) => {
+      frame = requestAnimationFrame(() => {
+        const target = button.current;
+        if (!target) return;
+        if (target.ownerDocument.querySelector("dialog[open]")) {
+          if (remaining > 0) attempt(remaining - 1);
+          return;
+        }
+        target.focus({ preventScroll: true });
+        if (open) showRequested.current("current");
+      });
+    };
+    attempt(30);
+    return () => {
+      cancelAnimationFrame(frame);
+    };
+  }, [button, request.open, request.revision]);
   const choose = (index: number) => {
     if (state.loading) return;
     const project = state.items[index];

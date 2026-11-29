@@ -249,7 +249,14 @@ function PaletteOpening({
                     aria-selected={active?.id === command.id}
                     aria-disabled={!!reason}
                     aria-labelledby={`${id}-label-${command.id}`}
-                    aria-describedby={reason ? `${id}-reason-${command.id}` : undefined}
+                    aria-describedby={
+                      [
+                        command.description && `${id}-description-${command.id}`,
+                        reason && `${id}-reason-${command.id}`,
+                      ]
+                        .filter(Boolean)
+                        .join(" ") || undefined
+                    }
                     aria-keyshortcuts={ariaShortcuts(bindings) || undefined}
                     className="palette-option"
                     onPointerMove={() => {
@@ -264,6 +271,11 @@ function PaletteOpening({
                   >
                     <span id={`${id}-label-${command.id}`}>{message(locale, command.label)}</span>
                     <ShortcutKeys bindings={bindings} />
+                    {command.description && (
+                      <span className="palette-description" id={`${id}-description-${command.id}`}>
+                        {message(locale, command.description)}
+                      </span>
+                    )}
                     {reason && (
                       <span className="palette-reason" id={`${id}-reason-${command.id}`}>
                         {message(locale, `command.reason.${reason}`)}

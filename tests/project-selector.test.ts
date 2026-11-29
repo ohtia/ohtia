@@ -108,6 +108,38 @@ async function key(button: HTMLElement, key: string) {
 }
 
 describe("project selector", () => {
+  it("waits for a closing dialog before taking focus and showing its list on request", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture(3);
+      const button = await mount(f, undefined);
+      const dialog = document.createElement("dialog");
+      dialog.setAttribute("open", "");
+      document.body.append(dialog);
+      await act(async () => {
+        f.controller.requestSelector(true);
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(100));
+      expect(document.activeElement).not.toBe(button);
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      dialog.remove();
+      await act(async () => vi.advanceTimersByTimeAsync(50));
+      expect(document.activeElement).toBe(button);
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      expect(document.querySelectorAll("[role=option]")).toHaveLength(3);
+      // A request for focus alone leaves the list closed.
+      await key(button, "Escape");
+      await act(async () => {
+        f.controller.requestSelector(false);
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(50));
+      expect(document.activeElement).toBe(button);
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("loads 40, 40 and 15 only by explicit action, preserves rows after later failure, highlights the first appended row and rereads on reopening", async () => {
     const f = fixture();
     const button = await mount(f);

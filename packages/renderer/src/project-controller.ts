@@ -164,7 +164,10 @@ export interface ProjectState {
   readonly openingFailed: string | null;
   readonly failureRevision: number;
   readonly firstPageRevision: number;
+  /** Each revision asks the selector to take focus and, when `open`, to show its list. */
+  readonly selectorRequest: { readonly revision: number; readonly open: boolean };
 }
+export type ProjectCloseResult = "closed" | "kept" | "pending";
 /** Window-local selection; selecting a project neither owns nor stops durable work. */
 export class ProjectController {
   private state: ProjectState = {
@@ -182,6 +185,7 @@ export class ProjectController {
     openingFailed: null,
     failureRevision: 0,
     firstPageRevision: 0,
+    selectorRequest: { revision: 0, open: false },
   };
   private readonly listeners = new Set<() => void>();
   private readonly conversations = new Map<string, string | null>();
@@ -476,6 +480,33 @@ export class ProjectController {
       renameRefreshFailed: true,
       renameRefreshFailures: this.state.renameRefreshFailures + 1,
     });
+  };
+  requestSelector = (open: boolean): void => {
+    this.update({ selectorRequest: { revision: this.state.selectorRequest.revision + 1, open } });
+  };
+  closeReason = (): CommandReason | undefined =>
+    this.selectedProjectId ? undefined : "no_project";
+  /**
+   * Detaches only this window's selection once every pending-work guard allows it. Durable work,
+   * the last-opened order and other windows stay as they are; drafts stay in this window.
+   */
+  close = async (): Promise<ProjectCloseResult> => {
+    const lease = this.selectionLease();
+    if (!lease) return "kept";
+    const decision = await this.work.evaluate(lease);
+    if (!lease.isCurrent()) return "kept";
+    if (decision.status === "pending_confirmation") return "pending";
+    if (decision.status !== "safe_to_detach" || !decision.isCurrent()) return "kept";
+    this.selectedProjectId = null;
+    this.advanceSelection();
+    this.restoreEpoch = undefined;
+    this.renameProject = undefined;
+    this.update({
+      openingFailed: null,
+      selectorRequest: { revision: this.state.selectorRequest.revision + 1, open: false },
+    });
+    this.select({ projectId: null, conversationId: null });
+    return "closed";
   };
   beginCreation = (): number => {
     this.restoreEpoch = undefined;

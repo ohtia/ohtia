@@ -342,7 +342,9 @@ export class CommandMenus {
         : []),
       group("file", [
         item("project.new"),
+        item("project.open"),
         item("project.rename"),
+        item("project.close"),
         item("conversation.new"),
         item("window.new"),
         ...(!mac ? [item("settings.open"), separator] : []),

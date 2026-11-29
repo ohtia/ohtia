@@ -184,6 +184,16 @@ function ApplicationContent({ bridge }: { readonly bridge: DesktopBridge }) {
       focus.focus({ preventScroll: true });
   }, [history.visible, conversationState.rename, conversationState.scope.conversationId]);
   const projectState = useSyncExternalStore(projects.subscribe, projects.snapshot);
+  const [closeBlocked, setCloseBlocked] = useState(false);
+  const closeBlockedBody = useId();
+  const closeProject = useCallback(() => {
+    const projectId = conversation.snapshot().scope.projectId;
+    void projects.close().then((result) => {
+      // A guard that is still saving shows its own state; only a message in flight needs words.
+      if (result === "pending" && projectId && conversation.composer.sending(projectId))
+        setCloseBlocked(true);
+    });
+  }, [conversation, projects]);
   useEffect(
     () =>
       conversation.observe((notice) => {
@@ -581,6 +591,7 @@ function ApplicationContent({ bridge }: { readonly bridge: DesktopBridge }) {
       <SettingsSurfaces
         research={conversation}
         projects={projects}
+        closeProject={closeProject}
         newProject={newProject}
         composeWorkspace={workspaceMounted.current}
         manuscriptVisible={visibleManuscript !== null}
@@ -617,6 +628,32 @@ function ApplicationContent({ bridge }: { readonly bridge: DesktopBridge }) {
           openAgents,
         ) => (
           <>
+            <Dialog
+              role="alertdialog"
+              descriptionId={closeBlockedBody}
+              open={closeBlocked}
+              title={text("project.closeBlocked.title")}
+              closeLabel={text("dialog.close")}
+              initialFocus="safe"
+              onClose={() => {
+                setCloseBlocked(false);
+              }}
+              className="project-close-blocked"
+              footer={
+                <button
+                  type="button"
+                  className="primitive-button primitive-primary"
+                  data-safe
+                  onClick={() => {
+                    setCloseBlocked(false);
+                  }}
+                >
+                  {text("project.closeBlocked.back")}
+                </button>
+              }
+            >
+              <p id={closeBlockedBody}>{text("project.closeBlocked.body")}</p>
+            </Dialog>
             <ProjectRename
               controller={projects}
               available={renameProject !== undefined}
