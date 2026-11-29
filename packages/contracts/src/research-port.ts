@@ -77,6 +77,28 @@ import {
   type ManuscriptSavePayload,
   type ManuscriptWriteResult,
 } from "./manuscript.js";
+import {
+  isPrivateNoteBody,
+  isPrivateNoteCursor,
+  isPrivateNoteIntent,
+  isPrivateNotePage,
+  isPrivateNoteReference,
+  isPrivateNoteRevision,
+  isPrivateNoteTitle,
+  isPrivateNoteWrite,
+  privateNoteBefore,
+  privateNoteLimits,
+  privateNotePageMaximum,
+  privateNoteWriteMatches,
+  type PrivateNoteCreatePayload,
+  type PrivateNoteCursor,
+  type PrivateNoteIntent,
+  type PrivateNotePage,
+  type PrivateNoteReceipt,
+  type PrivateNoteRevision,
+  type PrivateNoteSavePayload,
+  type PrivateNoteWriteResult,
+} from "./private-note.js";
 
 export const researchOperations = [
   "agentPreference.list",
@@ -102,6 +124,13 @@ export const researchOperations = [
   "manuscript.create",
   "manuscript.save",
   "manuscript.receipt",
+  "privateNote.list",
+  "privateNote.read",
+  "privateNote.readPart",
+  "privateNote.stagePart",
+  "privateNote.create",
+  "privateNote.save",
+  "privateNote.receipt",
   "stage.read",
   "stage.history",
   "stage.transition",
@@ -691,6 +720,7 @@ export type ResearchEvent =
         | "projectTitle"
         | "profile"
         | "manuscript"
+        | "privateNote"
         | "researchStage"
         | "conversation"
         | "timeline"
@@ -745,6 +775,28 @@ export interface ResearchInputs {
   "manuscript.receipt": ProjectResearchScope & {
     readonly operationId: string;
     readonly intent: ManuscriptIntent;
+  };
+  "privateNote.list": ProjectResearchScope & {
+    readonly cursor: PrivateNoteCursor | null;
+    readonly count: number;
+  };
+  "privateNote.read": ProjectResearchScope & {
+    readonly noteId: string;
+    readonly revisionId: string | null;
+  };
+  "privateNote.readPart": ProjectResearchScope & {
+    readonly noteId: string;
+    readonly revisionId: string;
+    readonly index: number;
+  };
+  "privateNote.stagePart": ProjectResearchScope & TextPart;
+  "privateNote.create": ProjectResearchScope &
+    Omit<PrivateNoteCreatePayload, "body"> & { readonly body: string | TextDescriptor };
+  "privateNote.save": ProjectResearchScope &
+    Omit<PrivateNoteSavePayload, "body"> & { readonly body: string | TextDescriptor };
+  "privateNote.receipt": ProjectResearchScope & {
+    readonly operationId: string;
+    readonly intent: PrivateNoteIntent;
   };
   "stage.read": ProjectResearchScope & { readonly stageId: ResearchStageId };
   "stage.history": ResearchInputs["stage.read"] & { readonly revision: number };
@@ -854,6 +906,19 @@ export interface ResearchOutputs {
   "manuscript.create": ManuscriptWriteResult;
   "manuscript.save": ManuscriptWriteResult;
   "manuscript.receipt": ManuscriptReceipt;
+  "privateNote.list": PrivateNotePage;
+  "privateNote.read": { readonly revision: PrivateNoteRevision; readonly body: PortText };
+  "privateNote.readPart": {
+    readonly projectId: string;
+    readonly noteId: string;
+    readonly revisionId: string;
+    readonly index: number;
+    readonly text: string;
+  };
+  "privateNote.stagePart": { readonly accepted: true };
+  "privateNote.create": PrivateNoteWriteResult;
+  "privateNote.save": PrivateNoteWriteResult;
+  "privateNote.receipt": PrivateNoteReceipt;
   "stage.read": StageSnapshot;
   "stage.history": StageDecision;
   "stage.transition": StageTransitionResult;
@@ -945,6 +1010,28 @@ export interface ResearchPort {
     input: ResearchInputs["manuscript.save"],
   ): PortCall<ManuscriptWriteResult>;
   readManuscriptReceipt(input: ResearchInputs["manuscript.receipt"]): PortCall<ManuscriptReceipt>;
+  listPrivateNotes(input: ResearchInputs["privateNote.list"]): PortCall<PrivateNotePage>;
+  readPrivateNote(
+    input: ResearchInputs["privateNote.read"],
+  ): PortCall<ResearchOutputs["privateNote.read"]>;
+  readPrivateNotePart(
+    input: ResearchInputs["privateNote.readPart"],
+  ): PortCall<ResearchOutputs["privateNote.readPart"]>;
+  stagePrivateNotePart(
+    operationId: string,
+    input: ResearchInputs["privateNote.stagePart"],
+  ): PortCall<ResearchOutputs["privateNote.stagePart"]>;
+  createPrivateNote(
+    operationId: string,
+    input: ResearchInputs["privateNote.create"],
+  ): PortCall<PrivateNoteWriteResult>;
+  savePrivateNote(
+    operationId: string,
+    input: ResearchInputs["privateNote.save"],
+  ): PortCall<PrivateNoteWriteResult>;
+  readPrivateNoteReceipt(
+    input: ResearchInputs["privateNote.receipt"],
+  ): PortCall<PrivateNoteReceipt>;
   readResearchStage(input: ResearchInputs["stage.read"]): PortCall<StageSnapshot>;
   readStageDecision(input: ResearchInputs["stage.history"]): PortCall<StageDecision>;
   transitionResearchStage(
@@ -1119,6 +1206,8 @@ export function isResearchMutation(value: string): value is WindowResearchComman
     "profile.save",
     "manuscript.create",
     "manuscript.save",
+    "privateNote.create",
+    "privateNote.save",
     "stage.transition",
     "project.confirmSetup",
     "project.rejectSetup",
@@ -1304,6 +1393,19 @@ function cursor(value: unknown): boolean {
     isResearchId(value.id)
   );
 }
+function privateNoteInputIntent(
+  operation: "privateNote.create" | "privateNote.save",
+  input: Record<string, unknown>,
+): Parameters<typeof privateNoteWriteMatches>[2] {
+  const { title, body, reference } = input;
+  if (!isPrivateNoteTitle(title) || !isPrivateNoteReference(reference)) return undefined;
+  const bodySha256 = descriptor(body) ? body.sha256 : undefined;
+  if (operation === "privateNote.create") return { kind: "create", title, bodySha256, reference };
+  const { noteId, expectedSequence } = input;
+  return isResearchId(noteId) && integer(expectedSequence)
+    ? { kind: "save", noteId, expectedSequence, title, bodySha256, reference }
+    : undefined;
+}
 export function projectResearchScope(request: Request): ProjectResearchScope | undefined {
   switch (request.operation) {
     case "manuscript.list":
@@ -1313,6 +1415,13 @@ export function projectResearchScope(request: Request): ProjectResearchScope | u
     case "manuscript.create":
     case "manuscript.save":
     case "manuscript.receipt":
+    case "privateNote.list":
+    case "privateNote.read":
+    case "privateNote.readPart":
+    case "privateNote.stagePart":
+    case "privateNote.create":
+    case "privateNote.save":
+    case "privateNote.receipt":
     case "stage.read":
     case "stage.history":
     case "stage.transition":
@@ -1637,6 +1746,79 @@ export function researchInput(operation: ResearchOperation, value: unknown): boo
         opaque(value.subscriptionId) &&
         opaque(value.operationId) &&
         manuscriptIntent(value.intent)
+      );
+    case "privateNote.list":
+      return (
+        exact(value, ["projectId", "subscriptionId", "cursor", "count"]) &&
+        isResearchId(value.projectId) &&
+        opaque(value.subscriptionId) &&
+        nullable(value.cursor, isPrivateNoteCursor) &&
+        integer(value.count, 1, privateNotePageMaximum)
+      );
+    case "privateNote.read":
+    case "privateNote.readPart":
+      return (
+        exact(
+          value,
+          operation === "privateNote.read"
+            ? ["projectId", "subscriptionId", "noteId", "revisionId"]
+            : ["projectId", "subscriptionId", "noteId", "revisionId", "index"],
+        ) &&
+        isResearchId(value.projectId) &&
+        opaque(value.subscriptionId) &&
+        isResearchId(value.noteId) &&
+        (operation === "privateNote.read"
+          ? nullable(value.revisionId, isResearchId)
+          : isResearchId(value.revisionId) && integer(value.index, 1, 64))
+      );
+    case "privateNote.stagePart":
+      return (
+        exact(value, [
+          "projectId",
+          "subscriptionId",
+          "index",
+          "count",
+          "bytes",
+          "sha256",
+          "text",
+        ]) &&
+        isResearchId(value.projectId) &&
+        opaque(value.subscriptionId) &&
+        integer(value.index, 1, 64) &&
+        integer(value.count, 2, 64) &&
+        value.index <= value.count &&
+        integer(value.bytes, 4097, privateNoteLimits.bodyBytes) &&
+        hash(value.sha256) &&
+        typeof value.text === "string" &&
+        value.text.length > 0
+      );
+    case "privateNote.create":
+    case "privateNote.save":
+      return (
+        exact(value, [
+          "projectId",
+          "subscriptionId",
+          ...(operation === "privateNote.save" ? ["noteId", "expectedSequence"] : []),
+          "title",
+          "body",
+          "reference",
+        ]) &&
+        isResearchId(value.projectId) &&
+        opaque(value.subscriptionId) &&
+        (operation === "privateNote.create" ||
+          (isResearchId(value.noteId) && integer(value.expectedSequence))) &&
+        isPrivateNoteTitle(value.title) &&
+        (isPrivateNoteBody(value.body) ||
+          (descriptor(value.body) && value.body.bytes <= privateNoteLimits.bodyBytes)) &&
+        isPrivateNoteReference(value.reference)
+      );
+    case "privateNote.receipt":
+      return (
+        exact(value, ["projectId", "subscriptionId", "operationId", "intent"]) &&
+        isResearchId(value.projectId) &&
+        opaque(value.subscriptionId) &&
+        opaque(value.operationId) &&
+        isPrivateNoteIntent(value.intent)
       );
     case "stage.read":
     case "stage.history":
@@ -2375,6 +2557,38 @@ export function researchOutput(operation: ResearchOperation, value: unknown): bo
       opaque(value.operationId) &&
       nullable(value.receipt, manuscriptWrite)
     );
+  if (operation === "privateNote.list") return isPrivateNotePage(value);
+  if (operation === "privateNote.read")
+    return (
+      exact(value, ["revision", "body"]) &&
+      isPrivateNoteRevision(value.revision) &&
+      (isPrivateNoteBody(value.body) ||
+        (isTextReference(value.body) &&
+          value.body.bytes <= privateNoteLimits.bodyBytes &&
+          value.body.source === value.revision.revisionId &&
+          value.body.sha256 === value.revision.bodySha256))
+    );
+  if (operation === "privateNote.readPart")
+    return (
+      exact(value, ["projectId", "noteId", "revisionId", "index", "text"]) &&
+      isResearchId(value.projectId) &&
+      isResearchId(value.noteId) &&
+      isResearchId(value.revisionId) &&
+      integer(value.index, 1, 64) &&
+      typeof value.text === "string" &&
+      value.text.length > 0
+    );
+  if (operation === "privateNote.stagePart")
+    return exact(value, ["accepted"]) && value.accepted === true;
+  if (operation === "privateNote.create" || operation === "privateNote.save")
+    return isPrivateNoteWrite(value);
+  if (operation === "privateNote.receipt")
+    return (
+      exact(value, ["projectId", "operationId", "receipt"]) &&
+      isResearchId(value.projectId) &&
+      opaque(value.operationId) &&
+      nullable(value.receipt, isPrivateNoteWrite)
+    );
   if (operation === "stage.read") return isStageSnapshot(value);
   if (operation === "stage.history") return isStageDecision(value);
   if (operation === "stage.transition") return isStageTransitionResult(value);
@@ -3015,6 +3229,7 @@ export function isResearchEvent(value: unknown): value is ResearchEvent {
       "projectTitle",
       "profile",
       "manuscript",
+      "privateNote",
       "researchStage",
       "conversation",
       "timeline",
@@ -3156,6 +3371,50 @@ export function researchResultMatches(
       output.operationId === input.operationId &&
       (output.receipt === null ||
         manuscriptWriteMatches(output.receipt, input.projectId, input.intent))
+    );
+  if (operation === "privateNote.list") {
+    if (
+      output.projectId !== input.projectId ||
+      !Array.isArray(output.notes) ||
+      !isPrivateNotePage(output, typeof input.count === "number" ? input.count : 0)
+    )
+      return false;
+    const first: unknown = output.notes[0];
+    return (
+      input.cursor === null ||
+      first === undefined ||
+      (isPrivateNoteCursor(input.cursor) &&
+        obj(first) &&
+        typeof first.savedAt === "string" &&
+        typeof first.noteId === "string" &&
+        privateNoteBefore(input.cursor, { savedAt: first.savedAt, noteId: first.noteId }))
+    );
+  }
+  if (operation === "privateNote.read")
+    return (
+      obj(output.revision) &&
+      output.revision.projectId === input.projectId &&
+      output.revision.noteId === input.noteId &&
+      (input.revisionId === null || output.revision.revisionId === input.revisionId)
+    );
+  if (operation === "privateNote.readPart")
+    return (
+      output.projectId === input.projectId &&
+      output.noteId === input.noteId &&
+      output.revisionId === input.revisionId &&
+      output.index === input.index
+    );
+  if (operation === "privateNote.create" || operation === "privateNote.save") {
+    const intent = privateNoteInputIntent(operation, input);
+    return privateNoteWriteMatches(output, input.projectId, intent);
+  }
+  if (operation === "privateNote.receipt")
+    return (
+      output.projectId === input.projectId &&
+      output.operationId === input.operationId &&
+      (output.receipt === null ||
+        (isPrivateNoteIntent(input.intent) &&
+          privateNoteWriteMatches(output.receipt, input.projectId, input.intent)))
     );
   if (operation === "stage.read" || operation === "stage.history")
     return (

@@ -299,6 +299,69 @@ try {
     receipt.timeZones.push(timeZone);
   }
   record("navigator-deadline-states-stage-map-keyboard-project-switch-and-time-zones");
+
+  // Private notes: created before any corpus, saved through the real IPC and SQLite, kept across
+  // a two-window conflict and a restart, and never shown outside their own project.
+  const note = (window) => documentArea(window).locator(".private-note");
+  const noteTitle = (window) => note(window).getByLabel(text("privateNote.titleLabel"));
+  const noteBody = (window) => note(window).getByLabel(text("privateNote.bodyLabel"));
+  const explorer = (window) => window.locator(".project-explorer");
+  await button(explorer(page), "privateNote.new").press("Enter");
+  await expect(note(page)).toContainText(text("privateNote.privacy"));
+  await noteTitle(page).fill("Packaged note · 한글");
+  await noteBody(page).fill("Before any corpus.\nSecond line.");
+  expect(await noteBody(page).evaluate((node) => getComputedStyle(node).fontFamily)).toContain(
+    "IBM Plex Serif",
+  );
+  await button(note(page), "privateNote.save").press("Enter");
+  await expect(note(page)).toContainText(text("privateNote.savedRevision", { number: "1" }));
+  const rowName = new RegExp("^Packaged note · 한글");
+  await expect(explorer(page).getByRole("button", { name: rowName })).toHaveCount(1);
+  const openedNote = app.waitForEvent("window");
+  await page.evaluate(() => window.ohtia.bootstrap.newWindow());
+  const other = await openedNote;
+  await selectProject(other, originalTitle);
+  await explorer(other).getByRole("button", { name: rowName }).press("Enter");
+  await expect(noteBody(other)).toHaveValue("Before any corpus.\nSecond line.");
+  await noteBody(page).fill("First window text.");
+  await noteBody(other).fill("Second window text.");
+  await button(note(other), "privateNote.save").press("Enter");
+  await expect(note(other)).toContainText(text("privateNote.savedRevision", { number: "2" }));
+  await expect(note(page)).toContainText(text("privateNote.conflict"));
+  await expect(noteBody(page)).toHaveValue("First window text.");
+  await button(note(page), "privateNote.loadLatest").press("Enter");
+  await expect(note(page)).toContainText("Second window text.");
+  await button(note(page), "privateNote.save").press("Enter");
+  await expect(note(page)).toContainText(text("privateNote.savedRevision", { number: "3" }));
+  await expect(noteBody(other)).toHaveValue("First window text.");
+  const noteNative = await app.browserWindow(page);
+  try {
+    await setNativeViewport(page, noteNative, { width: 320, height: 650, zoomFactor: 1 });
+    for (const appearance of ["light", "dark"]) {
+      await page.evaluate(
+        (appearance) => (document.documentElement.dataset.appearance = appearance),
+        appearance,
+      );
+      const { scrollWidth, clientWidth } = await note(page).evaluate((node) => ({
+        scrollWidth: node.scrollWidth,
+        clientWidth: node.clientWidth,
+      }));
+      expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
+      await page.screenshot({ path: path.join(attempt, `private-note-${appearance}.png`) });
+    }
+  } finally {
+    await noteNative.dispose();
+  }
+  await app.close();
+  app = undefined;
+  page = await start();
+  await selectProject(page, otherTitle);
+  await expect(explorer(page).getByRole("button", { name: rowName })).toHaveCount(0);
+  await selectProject(page, originalTitle);
+  await explorer(page).getByRole("button", { name: rowName }).press("Enter");
+  await expect(noteBody(page)).toHaveValue("First window text.");
+  await expect(note(page)).toContainText(text("privateNote.savedRevision", { number: "3" }));
+  record("private-note-no-corpus-two-window-conflict-reflow-restart-and-project-scope");
 } catch (error) {
   // Keep the failing window's state with the evidence.
   for (const [index, window] of (app?.windows() ?? []).entries())

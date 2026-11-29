@@ -68,6 +68,15 @@ export function harness() {
         },
       }),
     readStageDecision: () => call(failure("record_not_found")),
+    // A thesis starts with no private notes; writes are not expected unless a test supplies them.
+    listPrivateNotes: ({ projectId }: { projectId: string }) =>
+      call({ ok: true as const, value: { projectId, notes: [], next: null, hasMore: false } }),
+    readPrivateNote: () => call(failure("record_not_found")),
+    readPrivateNotePart: () => call(failure("record_not_found")),
+    stagePrivateNotePart: () => call(failure("storage_failed")),
+    createPrivateNote: () => call(failure("storage_failed")),
+    savePrivateNote: () => call(failure("storage_failed")),
+    readPrivateNoteReceipt: () => call(failure("record_not_found")),
     readExecutionLimits: () =>
       call({
         ok: true as const,

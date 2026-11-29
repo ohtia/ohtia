@@ -4,6 +4,7 @@ import { latestProject, ProjectCollections, ProjectController } from "./project-
 import type { ProjectSelectionLease } from "./pending-project-work.js";
 import { ProjectSelector } from "./project-selector.js";
 import { ThesisProfileController } from "./thesis-profile-controller.js";
+import { PrivateNotesController } from "./private-notes-controller.js";
 import { NavigatorController } from "./navigator-controller.js";
 import { NewProjectController } from "./new-project-controller.js";
 import { ProjectRename, ProjectRenameStatus } from "./project-rename.js";
@@ -81,6 +82,7 @@ function ApplicationContent({ bridge }: { readonly bridge: DesktopBridge }) {
     () => new Map<string, ThesisProfileController>(),
     [bridge.foundation],
   );
+  const noteDrafts = useMemo(() => new Map<string, PrivateNotesController>(), [bridge.foundation]);
   const navigator = useMemo(() => new NavigatorController(bridge.foundation), [bridge.foundation]);
   const { collections, conversation, projects } = useMemo(() => {
     const conversation = new ConversationController(bridge.foundation, undefined, (scope) => {
@@ -192,10 +194,12 @@ function ApplicationContent({ bridge }: { readonly bridge: DesktopBridge }) {
           profileDrafts.get(id)?.changed(revision);
         if (record === "researchStage" && id === conversation.snapshot().scope.projectId)
           navigator.changed(id, revision);
+        if (record === "privateNote" && id === conversation.snapshot().scope.projectId)
+          noteDrafts.get(id)?.changed(revision);
         if (record === "projectTitle" && id === conversation.snapshot().scope.projectId)
           projects.noteProjectTitle(id, revision);
       }),
-    [conversation, navigator, profileDrafts, projects],
+    [conversation, navigator, noteDrafts, profileDrafts, projects],
   );
   useEffect(() => {
     projects.remember(conversationState.scope);
@@ -265,7 +269,13 @@ function ApplicationContent({ bridge }: { readonly bridge: DesktopBridge }) {
     activeProject.id === currentProjectId &&
     profileLease.projectId === currentProjectId;
   let profile: ThesisProfileController | undefined;
+  let notes: PrivateNotesController | undefined;
   if (profileAvailable) {
+    notes = noteDrafts.get(profileLease.projectId);
+    if (!notes) {
+      notes = new PrivateNotesController(bridge.foundation);
+      noteDrafts.set(profileLease.projectId, notes);
+    }
     profile = profileDrafts.get(profileLease.projectId);
     if (!profile) {
       profile = new ThesisProfileController(bridge.foundation);
@@ -704,6 +714,16 @@ function ApplicationContent({ bridge }: { readonly bridge: DesktopBridge }) {
                                 projects.beginRename(focus);
                               }
                             : undefined,
+                        },
+                      }
+                    : {})}
+                  {...(notes && profileLease
+                    ? {
+                        privateNotes: {
+                          controller: notes,
+                          lease: profileLease,
+                          subscriptionId: conversation.projectSubscription(profileLease.projectId),
+                          guard: projects.pendingWork,
                         },
                       }
                     : {})}

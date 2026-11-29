@@ -1,3 +1,4 @@
+import { objects as manuscripts } from "../packages/utility/src/migrations/0041_manuscript_revisions.mjs";
 import { objects as researchStages } from "../packages/utility/src/migrations/0040_research_stages.mjs";
 import { objects as thesisProfile } from "../packages/utility/src/migrations/0039_thesis_profile.mjs";
 import {
@@ -126,7 +127,18 @@ import { preferencesSchema as entryTextPreferencesSchema } from "../packages/uti
 
 const preferenceAttemptFields =
   attemptFields + ",usage_report_deadline_at,account_fingerprint,requested_effort,observed_effort";
+export const prePrivateNotesSql = `
+  DROP TRIGGER private_note_receipt_scope;
+  DROP TABLE private_note_revisions;
+  DROP TABLE private_notes;
+  DROP TRIGGER receipts_commands;
+  ${manuscripts.receipts_commands};
+  DELETE FROM kysely_migration WHERE name='0044_private_notes';
+  DELETE FROM ohtia_migration_artifacts WHERE name='0044_private_notes';
+  PRAGMA user_version=43;
+`;
 export const preProjectSubtitleSql = `
+  ${prePrivateNotesSql}
   DROP TRIGGER projects_subtitle_setup;
   DROP TRIGGER projects_title_revision;
   ALTER TABLE project_title_history RENAME TO project_title_history_with_subtitle;

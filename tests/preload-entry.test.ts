@@ -1669,6 +1669,68 @@ it("carries persisted research through the sandbox entry and revokes scoped stre
         }),
       ),
     ).toEqual({ accepted: true });
+    const note = await expectValue(
+      port.createPrivateNote("entry-create-note", {
+        ...profileScope,
+        title: "Preload note",
+        body: "Before any corpus.",
+        reference: null,
+      }),
+    );
+    const noteId = note.privateNoteChange.revision.noteId;
+    const noteSave = {
+      ...profileScope,
+      noteId,
+      expectedSequence: 1,
+      title: "Preload note",
+      body: "Edited once.",
+      reference: null,
+    };
+    const savedNote = await expectValue(port.savePrivateNote("entry-save-note", noteSave));
+    expect(
+      await expectValue(port.listPrivateNotes({ ...profileScope, cursor: null, count: 10 })),
+    ).toMatchObject({ notes: [{ noteId, sequence: 2 }], hasMore: false });
+    expect(
+      await expectValue(port.readPrivateNote({ ...profileScope, noteId, revisionId: null })),
+    ).toMatchObject({ body: "Edited once.", revision: { revisionId: savedNote.resultId } });
+    expect(
+      await expectValue(
+        port.readPrivateNotePart({
+          ...profileScope,
+          noteId,
+          revisionId: savedNote.resultId,
+          index: 1,
+        }),
+      ),
+    ).toMatchObject({ text: "Edited once." });
+    expect(
+      await expectValue(
+        port.readPrivateNoteReceipt({
+          ...profileScope,
+          operationId: "entry-save-note",
+          intent: {
+            kind: "save",
+            noteId,
+            expectedSequence: 1,
+            title: "Preload note",
+            bodySha256: digest("Edited once."),
+            reference: null,
+          },
+        }),
+      ),
+    ).toMatchObject({ receipt: savedNote });
+    expect(
+      await expectValue(
+        port.stagePrivateNotePart("entry-note-part", {
+          ...profileScope,
+          index: 1,
+          count: 2,
+          bytes: 4097,
+          sha256: digest("n".repeat(4097)),
+          text: "n".repeat(4096),
+        }),
+      ),
+    ).toEqual({ accepted: true });
     const stageScope = { ...profileScope, stageId: "onboarding" } as const;
     const stageInput = {
       ...stageScope,

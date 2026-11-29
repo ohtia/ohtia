@@ -60,6 +60,12 @@ import {
   type NavigatorState,
 } from "./navigator-controller.js";
 import { NavigatorView } from "./navigator-view.js";
+import { PrivateNoteView } from "./private-note-view.js";
+import {
+  notePending,
+  type PrivateNotesController,
+  type PrivateNotesState,
+} from "./private-notes-controller.js";
 import {
   localDate,
   profileSectionIds,
@@ -121,6 +127,12 @@ export interface WorkspaceChromeProps {
   > & {
     readonly guard: Pick<PendingProjectWork, "register">;
   };
+  readonly privateNotes?: {
+    readonly controller: PrivateNotesController;
+    readonly lease: ProjectSelectionLease;
+    readonly subscriptionId: string | undefined;
+    readonly guard: Pick<PendingProjectWork, "register">;
+  };
   readonly memoryRequest?: number;
   readonly revealSourceRequest?: object;
   readonly projectSelector?: ReactNode;
@@ -171,6 +183,12 @@ interface DocumentTabsState {
 const ignoreManuscriptVisibility = () => {};
 const noSubscription = () => () => {};
 const noProfile = () => undefined;
+const emptyNotes: PrivateNotesState = {
+  projectId: undefined,
+  list: { status: "idle", rows: [], next: null, loadingMore: false, moreFailed: false },
+  documents: [],
+};
+const noNotes = () => emptyNotes;
 const noNavigator = (): NavigatorState => ({
   projectId: undefined,
   stages: undefined,
@@ -288,6 +306,7 @@ export function WorkspaceChrome({
   manuscriptLifecycle,
   onManuscriptVisibility = ignoreManuscriptVisibility,
   profile,
+  privateNotes,
   navigator,
   revealSourceRequest,
   chatTitle,
@@ -362,6 +381,7 @@ export function WorkspaceChrome({
     selected: "navigator",
     opened: new Map(),
   }));
+  const tabOrder = useRef<readonly string[]>([]);
   if (documents.projectId !== projectScope)
     setDocuments({ ...documents, projectId: projectScope, selected: "navigator" });
   const openIds = projectScope ? (documents.opened.get(projectScope) ?? []) : [];
@@ -376,13 +396,32 @@ export function WorkspaceChrome({
     !!manuscriptPort &&
     !!projectScope &&
     (!!primary || (project?.id === projectScope && !!project.setupConfirmedAt));
+  const notesState = useSyncExternalStore(
+    privateNotes?.controller.subscribe ?? noSubscription,
+    privateNotes?.controller.snapshot ?? noNotes,
+  );
+  const noteDocuments =
+    privateNotes && notesState.projectId === projectScope && privateNotes.lease.isCurrent()
+      ? notesState.documents
+      : [];
+  const selectedNote = documents.selected.startsWith("note:")
+    ? noteDocuments.find((document) => `note:${document.key}` === documents.selected)
+    : undefined;
   const selectedTab =
     documents.projectId === projectScope &&
-    ((documents.selected === "memory" && memoryOpen) ||
+    (!!selectedNote ||
+      (documents.selected === "memory" && memoryOpen) ||
       (documents.selected === "profile" && profileOpen) ||
       (documents.selected === "manuscript" && manuscriptTab))
       ? documents.selected
       : "navigator";
+  tabOrder.current = [
+    "navigator",
+    ...(manuscriptTab ? ["manuscript"] : []),
+    ...(memoryOpen ? ["memory"] : []),
+    ...(profileOpen && project.title ? ["profile"] : []),
+    ...noteDocuments.map((document) => `note:${document.key}`),
+  ];
   const manuscriptSelected = selectedTab === "manuscript";
   const memorySelected = selectedTab === "memory";
   const profileSelected = selectedTab === "profile";
@@ -680,6 +719,94 @@ export function WorkspaceChrome({
         ? profileController.beforeDetach(prompt.scope)
         : { status: "keep_open" },
     );
+  }
+
+  // Private notes follow the project lease; their tabs close only without pending input.
+  const notesController = privateNotes?.controller;
+  const notesLease = privateNotes?.lease;
+  const notesSubscription = privateNotes?.subscriptionId;
+  const notesGuard = privateNotes?.guard;
+  useLayoutEffect(
+    () => (notesController && notesLease ? notesController.attach(notesLease) : undefined),
+    [notesController, notesLease],
+  );
+  useLayoutEffect(() => {
+    notesController?.setSubscription(notesSubscription);
+  }, [notesController, notesLease, notesSubscription]);
+  const [leavingNotes, setLeavingNotes] = useState<ProjectSelectionLease>();
+  const notesPrompt = useRef<DetachProfilePrompt | undefined>(undefined);
+  const notesAttempt = useRef(0);
+  const [notesLeaveFailed, setNotesLeaveFailed] = useState(false);
+  useLayoutEffect(() => {
+    if (!notesController || !notesLease || !notesGuard) return;
+    return notesGuard.register(notesLease, (scope) => {
+      const decision = notesController.beforeDetach(scope);
+      if (decision.status !== "keep_open" || !scope.isCurrent()) return decision;
+      return new Promise<PendingWorkDecision>((resolve) => {
+        const abort = () => {
+          notesPrompt.current = undefined;
+          notesAttempt.current++;
+          setLeavingNotes((current) => (current === notesLease ? undefined : current));
+          resolve({ status: "keep_open" });
+        };
+        notesPrompt.current = {
+          scope,
+          resolve: (next) => {
+            scope.signal.removeEventListener("abort", abort);
+            resolve(next);
+          },
+        };
+        scope.signal.addEventListener("abort", abort, { once: true });
+        setNotesLeaveFailed(false);
+        setLeavingNotes(notesLease);
+      });
+    });
+  }, [notesController, notesGuard, notesLease]);
+  function settleNotesPrompt(keep = false) {
+    const prompt = notesPrompt.current;
+    notesPrompt.current = undefined;
+    notesAttempt.current++;
+    setLeavingNotes(undefined);
+    prompt?.resolve(
+      !keep && notesController
+        ? notesController.beforeDetach(prompt.scope)
+        : { status: "keep_open" },
+    );
+  }
+  function openNote(noteId: string) {
+    const key = notesController?.open(noteId);
+    if (!key) return;
+    openDocument(`note:${key}`);
+    setFocusDocument(`note:${key}`);
+  }
+  function createNote() {
+    const key = notesController?.create();
+    if (!key) return;
+    openDocument(`note:${key}`);
+    setFocusDocument(`note:${key}`);
+  }
+  const [closingNote, setClosingNote] = useState<string>();
+  const [noteCloseFailed, setNoteCloseFailed] = useState(false);
+  function finishNoteClose(tab: string) {
+    const key = tab.slice("note:".length);
+    if (!notesController?.close(key)) return false;
+    setClosingNote(undefined);
+    setDocuments((previous) => {
+      if (previous.projectId !== projectScope || previous.selected !== tab) return previous;
+      // Closing the active tab selects its right neighbor, otherwise its left one.
+      const order = tabOrder.current;
+      const index = order.indexOf(tab);
+      const next = order[index + 1] ?? order[index - 1] ?? "navigator";
+      return { ...previous, selected: next === tab ? "navigator" : next };
+    });
+    return true;
+  }
+  function closeTab(tab: string) {
+    if (!tab.startsWith("note:") || !notesController) return;
+    if (notesController.pending(tab.slice("note:".length))) {
+      setNoteCloseFailed(false);
+      setClosingNote(tab);
+    } else finishNoteClose(tab);
   }
 
   function openManuscript(headingId?: string) {
@@ -1637,7 +1764,28 @@ export function WorkspaceChrome({
                             },
                           ]
                         : []),
+                      ...(privateNotes
+                        ? noteDocuments.map((document) => {
+                            const name =
+                              document.saved?.revision.title ?? text("privateNote.newTab");
+                            return {
+                              id: `note:${document.key}`,
+                              label: name,
+                              icon: <LucideGlyph name="sticky-note" size={16} />,
+                              closeLabel: message(locale, "privateNote.close", { title: name }),
+                              content: (
+                                <PrivateNoteView
+                                  locale={locale}
+                                  controller={privateNotes.controller}
+                                  noteKey={document.key}
+                                  subscriptionId={privateNotes.subscriptionId}
+                                />
+                              ),
+                            };
+                          })
+                        : []),
                     ]}
+                    onClose={closeTab}
                     selected={selectedTab}
                     onSelect={(tab) => {
                       if (tab === "navigator" && profileLease) navigator?.selected(profileLease);
@@ -1692,6 +1840,27 @@ export function WorkspaceChrome({
                             : undefined
                         }
                         revealChat={() => controller.current?.reveal("chat")}
+                        notes={
+                          privateNotes
+                            ? {
+                                list: notesState.list,
+                                current: selectedNote?.noteId,
+                                pending: new Set(
+                                  noteDocuments
+                                    .filter((document) => document.noteId && notePending(document))
+                                    .map((document) => document.noteId ?? ""),
+                                ),
+                                open: openNote,
+                                create: createNote,
+                                retry: () => {
+                                  void privateNotes.controller.loadList();
+                                },
+                                more: () => {
+                                  void privateNotes.controller.loadList(true);
+                                },
+                              }
+                            : undefined
+                        }
                       />
                     ) : panel === "explorer" && memory ? (
                       <>
@@ -1747,6 +1916,92 @@ export function WorkspaceChrome({
           );
         })}
       </main>
+      {privateNotes && (
+        <Dialog
+          open={!!closingNote && noteDocuments.some((entry) => `note:${entry.key}` === closingNote)}
+          title={text("privateNote.closeTitle")}
+          closeLabel={text("privateNote.keepOpen")}
+          closePlacement="footer"
+          onClose={() => {
+            setClosingNote(undefined);
+          }}
+          footer={
+            <>
+              <button
+                type="button"
+                className="primitive-button primitive-primary"
+                onClick={() => {
+                  const tab = closingNote;
+                  if (!tab) return;
+                  void privateNotes.controller.save(tab.slice("note:".length)).then((saved) => {
+                    if (!saved || !finishNoteClose(tab)) setNoteCloseFailed(true);
+                  });
+                }}
+              >
+                {text("privateNote.saveClose")}
+              </button>
+              <button
+                type="button"
+                className="primitive-button primitive-destructive"
+                onClick={() => {
+                  const tab = closingNote;
+                  if (!tab) return;
+                  privateNotes.controller.discard(tab.slice("note:".length));
+                  if (!finishNoteClose(tab)) setNoteCloseFailed(true);
+                }}
+              >
+                {text("privateNote.discardClose")}
+              </button>
+            </>
+          }
+        >
+          <p>{text("privateNote.closePrompt")}</p>
+          {noteCloseFailed && <p role="alert">{text("privateNote.closeFailed")}</p>}
+        </Dialog>
+      )}
+      {privateNotes && (
+        <Dialog
+          open={leavingNotes === privateNotes.lease}
+          title={text("privateNote.leaveTitle")}
+          closeLabel={text("privateNote.keepEditing")}
+          closePlacement="footer"
+          onClose={() => {
+            settleNotesPrompt(true);
+          }}
+          footer={
+            <>
+              <button
+                type="button"
+                className="primitive-button primitive-primary"
+                onClick={() => {
+                  const attempt = ++notesAttempt.current;
+                  void privateNotes.controller.saveAll().then((clean) => {
+                    if (attempt !== notesAttempt.current || !privateNotes.lease.isCurrent()) return;
+                    if (clean) settleNotesPrompt();
+                    else setNotesLeaveFailed(true);
+                  });
+                }}
+              >
+                {text("privateNote.saveLeave")}
+              </button>
+              <button
+                type="button"
+                className="primitive-button primitive-destructive"
+                onClick={() => {
+                  privateNotes.controller.discardAll();
+                  if (privateNotes.controller.clean()) settleNotesPrompt();
+                  else setNotesLeaveFailed(true);
+                }}
+              >
+                {text("privateNote.discardLeave")}
+              </button>
+            </>
+          }
+        >
+          <p>{text("privateNote.leavePrompt")}</p>
+          {notesLeaveFailed && <p role="alert">{text("privateNote.leaveFailed")}</p>}
+        </Dialog>
+      )}
       {profile && (
         <Dialog
           open={closingProfile === profile.lease}

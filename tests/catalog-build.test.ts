@@ -75,6 +75,7 @@ describe("catalog build admission", () => {
       "catalog-project-selector.mjs",
       "catalog-thesis-profile.mjs",
       "catalog-navigator.mjs",
+      "catalog-private-note.mjs",
       "command-presentation.mjs",
       "command-discovery.mjs",
     ])

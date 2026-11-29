@@ -4,6 +4,13 @@ import {
   readManuscriptPart,
   readManuscriptReceipt,
 } from "./manuscript-revisions.js";
+import {
+  listPrivateNotes,
+  privateNoteRevisionCount,
+  readPrivateNote,
+  readPrivateNotePart,
+  readPrivateNoteReceipt,
+} from "./private-notes.js";
 import { inferenceModelUnavailable } from "./agent-preferences.js";
 import { listProviderModels, readAgentPreferences } from "./agent-preferences.js";
 import {
@@ -732,6 +739,14 @@ export async function readResearch(
       return readManuscriptPart(db, request.payload);
     case "manuscript.receipt":
       return readManuscriptReceipt(db, request.payload);
+    case "privateNote.list":
+      return listPrivateNotes(db, request.payload);
+    case "privateNote.read":
+      return readPrivateNote(db, request.payload);
+    case "privateNote.readPart":
+      return readPrivateNotePart(db, request.payload);
+    case "privateNote.receipt":
+      return readPrivateNoteReceipt(db, request.payload);
     case "stage.read":
       return readStage(db, request.payload);
     case "stage.history":
@@ -1054,6 +1069,9 @@ export async function researchRevisions(
         id: scope.projectId,
         revision: manuscript.revision,
       });
+    const notes = await privateNoteRevisionCount(db, projectId);
+    if (notes > 0)
+      result.push({ kind: "changed", record: "privateNote", id: scope.projectId, revision: notes });
     const revision = await currentProfileNumber(db, projectId);
     if (revision !== undefined)
       result.push({ kind: "changed", record: "profile", id: scope.projectId, revision });

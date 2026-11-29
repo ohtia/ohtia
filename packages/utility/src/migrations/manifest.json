@@ -170,5 +170,9 @@
   {
     "name": "0043_project_subtitle",
     "sha256": "4586667ae18fc01896cc85809aa2703d64054ffe127698c1d19034c60e1bb147"
+  },
+  {
+    "name": "0044_private_notes",
+    "sha256": "9b5c50740ea08ba54aef61be177cc9d3aad7d69ca6d0d95180ec3b240168491b"
   }
 ]

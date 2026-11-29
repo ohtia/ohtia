@@ -251,6 +251,7 @@ describe("review regression contracts", () => {
           "conversation.css",
           "project-memory.css",
           "thesis-profile.css",
+          "private-note.css",
           "handoff.css",
           "conversation-history.css",
           "message-markdown.css",

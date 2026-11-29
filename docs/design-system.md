@@ -616,6 +616,9 @@ Fixed mappings:
 | Show the current manuscript position         | `locate-fixed`         |
 | Fold every manuscript index branch           | `chevrons-down-up`     |
 | Sources and documents explorer group         | `folder`               |
+| Private notes explorer group, note tab       | `sticky-note`          |
+| New private note                             | `plus`                 |
+| Close a tab                                  | `x`                    |
 | Conversations explorer group                 | `messages-square`      |
 | Edit a research profile section              | `pencil`               |
 | Profile section without unanswered fields    | `check`                |
@@ -1267,7 +1270,7 @@ Each component is specified with its purpose, anatomy, variants, states, consume
 - **Text field.** Visible label above, help below and error below in `attention.*`, with an icon and text explaining how to correct it. Optional fields are marked, not required ones. The conversation composer is an exception to the visible label above: its placeholder, “Message {agent}”, is also its accessible name, as in ChatGPT and Claude. The inline field that replaces a conversation’s name while renaming it is the second exception. Its accessible name is “Conversation name”.
 - **Selector.** A native `select`, or an APG combobox when the list is long or searchable.
 - **Checkbox, radio button and switch.** A switch is used only for settings applied immediately.
-- **Tabs.** Activation is manual: arrows move focus and Enter or Space activates a tab.
+- **Tabs.** Activation is manual: arrows move focus and Enter or Space activates a tab. A closable tab draws its close control inside the tab's own frame, after the label: an icon button with `x` at `icon.size.small`, the minimum target size, the accessible name “Close {tab}” and a tooltip. It stays a sibling of the tab control rather than a nested button. A fixed tab, such as Navigator, has no close control.
 - **Menu.** Contains actions, never navigation between screens.
 - **Dialog.** Traps focus, closes with Esc and restores focus to the element that opened it.
 - **Confirmation dialog.** Its title is a question naming the action and object. Its body describes consequences, including affected arguments, relationships and comments. The primary action repeats the verb, and initial focus goes to the safe option.
@@ -1347,7 +1350,7 @@ The `voice.ohtia.*` tokens identify system/AI-origin contributions and the produ
 
 The explorer's Manuscript entry lists the manuscript's section headings as a foldable index. [Workspace layout](workspace-layout.md#presentation-integration) defines its behavior.
 
-- **Explorer rows.** The explorer content starts `space.2` from the window edge; only its end side, next to the separator, keeps `component.separator.guard`. Entries and group disclosures in the explorer are quiet rows at least `space.8` high, with `space.1` block and `space.2` inline padding, `type.ui.body-small` size and line height, `radius.small` and no fill. Hover uses `surface.emphasis`, and every enabled row, heading and index control shows the pointer cursor. Sources and documents shows `folder` and Conversations shows `messages-square` after its disclosure chevron. The explorer footer keeps its top `border.subtle` line and `space.2` padding and contains only Settings, drawn as the same quiet row with the `settings` icon and its shortcut hint at the end of the row.
+- **Explorer rows.** The explorer content starts `space.2` from the window edge; only its end side, next to the separator, keeps `component.separator.guard`. Entries and group disclosures in the explorer are quiet rows at least `space.8` high, with `space.1` block and `space.2` inline padding, `type.ui.body-small` size and line height, `radius.small` and no fill. Hover uses `surface.emphasis`, and every enabled row, heading and index control shows the pointer cursor. Sources and documents shows `folder`, Private notes shows `sticky-note` and Conversations shows `messages-square` after its disclosure chevron. The explorer footer keeps its top `border.subtle` line and `space.2` padding and contains only Settings, drawn as the same quiet row with the `settings` icon and its shortcut hint at the end of the row.
 - **Manuscript row.** The heading control with `file-text` and the Manuscript label activates the Manuscript tab. When the manuscript has headings, two icon buttons and the index disclosure follow it in this order: Show current position (`locate-fixed`), Fold all (`chevrons-down-up`) and the disclosure. Each is 24 px wide with a 16 px icon, an accessible name and a tooltip.
 - **Headings.** Level-two headings use `font.family.document` at `type.doc.note` size and line height, weight 600 and `content.primary`. Deeper levels use `font.family.document` at `type.ui.body-small` size and line height, weight 400 and `content.secondary`. The ancestors of the current heading use `content.primary`, so the path to the reading position stays visible. Long headings wrap with their indentation and are never truncated.
 - **Rail and indentation.** A 1 px `border.subtle` line runs along the start of the index. Heading text starts `space.3` after it, plus `component.outline.indent` for each level below level two.
@@ -1363,6 +1366,16 @@ The explorer's Research profile entry and the profile tab present the project's 
 - **Reading view.** Section headings use `type.ui.heading`, with an Edit action showing `pencil` at the end. Fields are rows separated by `border.subtle`: the label in `content.secondary`, then each value in `font.family.document` at `type.doc.note` with its origin in `type.ui.caption`. A narrow panel moves the value below its label.
 - **States.** Unanswered, not yet known and inapplicable fields show their state as a pill with a `border.control` outline; an unanswered field adds `circle-dashed` and a dashed outline. A done milestone shows “Done” and strikes its title through. A milestone whose date has passed and that is not done shows “Date passed” with the `attention` border and content.
 - **Editing.** The open section is a `border.subtle` box with `radius.medium` and `space.4` padding. Each field is a fieldset whose state is a radio group; known values add their inputs, origin and, for milestones, an optional date and a Done checkbox. A field with pending input shows “Saved value” and the saved value on a `border.subtle` rail above its inputs, with the label in `type.ui.caption` and `content.secondary`. Save and Discard changes close the box.
+
+#### Private notes
+
+The explorer's Private notes group and each note's tab present the project's [private notes](data-model.md#private-notes). [Workspace layout](workspace-layout.md#presentation-integration) defines their behavior.
+
+- **Explorer group.** A first-level group between Sources and documents and Conversations, with its disclosure and `sticky-note`. It holds New private note with `plus` first, then one row per note on the index's `border.subtle` rail, the most recently saved first. A row shows the title in the explorer row style and, below it, “Edited {date}” or “Unsaved changes” in `type.ui.caption` and `content.secondary`. The open note's row uses the current-row mark of the [manuscript index](#manuscript-index). Without notes, the group reads “No private notes yet.”
+- **Tab and header.** Each note opens in its own closable tab with `sticky-note` and the note title, or “New private note” before its first save. The content starts with the eyebrow “Private note” in `type.ui.body-small`, followed by `info` and the sentence “Ohtia does not send this note to Virgilio, other agents or any external service.” in `content.secondary`.
+- **Fields.** Title and Text are text fields with visible labels. Both use `font.family.document`: the title at `type.doc.h4` and the text at `type.doc.body`, because they are researcher text. Each field shows its character count against its limit in `type.ui.caption`, such as “27 of 200 characters”.
+- **Save bar.** Below a `border.subtle` line, the `SaveStatus` and the revision, its save instant and “written by you” in `type.ui.caption`, then Save note as the primary action and Discard changes. Without pending changes the two actions are absent. Saving, failure, uncertain results and conflicts follow the [Preference saving](#preference-saving) treatments with note wording; a conflict loads the newer revision as “Saved value” above each field, as in the [research profile](#research-profile), and keeps the researcher's text. A count beyond its limit uses `attention`. A field error appears when the field loses focus or on Save, and a rejected Save moves focus to an error summary linked to each field.
+- **Rules.** The surface offers no delete or reorder action. It never shows the note in Project memory or as agent input.
 
 #### Activity
 

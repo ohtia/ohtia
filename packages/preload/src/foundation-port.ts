@@ -307,7 +307,9 @@ export function createFoundationPort(
             entry.request.operation === "profile.save" ||
               entry.request.operation === "stage.transition" ||
               entry.request.operation === "manuscript.create" ||
-              entry.request.operation === "manuscript.save"
+              entry.request.operation === "manuscript.save" ||
+              entry.request.operation === "privateNote.create" ||
+              entry.request.operation === "privateNote.save"
               ? "uncertain"
               : "invalid_service_result",
           ),
@@ -626,6 +628,13 @@ export function createFoundationPort(
     createManuscript: (id, input) => call("manuscript.create", input, id),
     saveManuscript: (id, input) => call("manuscript.save", input, id),
     readManuscriptReceipt: (input) => call("manuscript.receipt", input),
+    listPrivateNotes: (input) => call("privateNote.list", input),
+    readPrivateNote: (input) => call("privateNote.read", input),
+    readPrivateNotePart: (input) => call("privateNote.readPart", input),
+    stagePrivateNotePart: (id, input) => call("privateNote.stagePart", input, id),
+    createPrivateNote: (id, input) => call("privateNote.create", input, id),
+    savePrivateNote: (id, input) => call("privateNote.save", input, id),
+    readPrivateNoteReceipt: (input) => call("privateNote.receipt", input),
     readResearchStage: (input) => call("stage.read", input),
     readStageDecision: (input) => call("stage.history", input),
     transitionResearchStage: (id, input) => call("stage.transition", input, id),

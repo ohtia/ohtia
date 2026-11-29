@@ -1,0 +1,110 @@
+/* Layout of one private note; colors come from shared primitives and registered states. */
+.private-note {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-6) var(--space-8);
+  max-inline-size: calc(var(--measure-reading) + 2 * var(--space-8));
+}
+.private-note-header {
+  display: grid;
+  gap: var(--space-1);
+}
+.private-note-header h2 {
+  margin: 0;
+  font-weight: inherit;
+}
+.private-note-privacy,
+.private-note-state {
+  display: flex;
+  align-items: start;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--type-ui-body-small-size);
+  line-height: var(--type-ui-body-small-height);
+}
+.private-note-privacy {
+  color: var(--content-secondary);
+}
+.private-note-privacy svg,
+.private-note-state svg {
+  flex-shrink: 0;
+  margin-block-start: 2px;
+}
+.private-note-unsaved {
+  color: var(--attention-content);
+}
+.private-note-over {
+  color: var(--attention-content);
+  font-size: var(--type-ui-caption-size);
+  line-height: var(--type-ui-caption-height);
+}
+.private-note-field {
+  display: grid;
+  gap: var(--space-1);
+  inline-size: 100%;
+}
+.private-note-field label {
+  font-size: var(--type-ui-label-size);
+  line-height: var(--type-ui-label-height);
+  font-weight: var(--type-ui-label-weight);
+}
+/* Qualified by the field so the document typography wins over the primitive `font: inherit`. */
+.private-note-field .private-note-title,
+.private-note-field .private-note-body {
+  box-sizing: border-box;
+  inline-size: 100%;
+  padding: var(--space-2) var(--space-3);
+  font-family: var(--font-family-document);
+}
+.private-note-field .private-note-title {
+  font-size: var(--type-doc-h4-size);
+  line-height: var(--type-doc-h4-height);
+  font-weight: var(--type-doc-h4-weight);
+}
+.private-note-field .private-note-body {
+  min-block-size: calc(8 * var(--type-doc-body-height));
+  resize: vertical;
+  font-size: var(--type-doc-body-size);
+  line-height: var(--type-doc-body-height);
+}
+.private-note-saved-title,
+.private-note-saved-body {
+  font-family: var(--font-family-document);
+  font-size: var(--type-doc-note-size);
+  line-height: var(--type-doc-note-height);
+  overflow-wrap: anywhere;
+}
+.private-note-saved-body {
+  white-space: pre-wrap;
+}
+.private-note-notice {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+}
+.private-note-notice p {
+  margin: 0;
+}
+.private-note-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block-start: var(--space-3);
+  border-block-start: var(--border-width-default) solid var(--border-subtle);
+}
+.private-note-bar p {
+  margin: 0;
+}
+.private-note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}
+@media (forced-colors: active) {
+  .private-note-unsaved,
+  .private-note-over {
+    color: CanvasText;
+  }
+}

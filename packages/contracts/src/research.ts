@@ -218,6 +218,8 @@ export interface ResearchPayloads {
   };
   readonly "manuscript.create": import("./manuscript.js").ManuscriptCreatePayload;
   readonly "manuscript.save": import("./manuscript.js").ManuscriptSavePayload;
+  readonly "privateNote.create": import("./private-note.js").PrivateNoteCreatePayload;
+  readonly "privateNote.save": import("./private-note.js").PrivateNoteSavePayload;
   readonly "stage.transition": import("./research-stage.js").StageTransitionPayload;
   readonly "project.confirmSetup": { readonly proposalId: string };
   readonly "project.rejectSetup": { readonly proposalId: string };
@@ -249,6 +251,7 @@ export interface ResearchResult {
   readonly profileChange?: import("./thesis-profile.js").ProfileChange;
   readonly manuscriptChange?: import("./manuscript.js").ManuscriptWriteResult["manuscriptChange"];
   readonly stageDecision?: import("./research-stage.js").StageTransitionResult["stageDecision"];
+  readonly privateNoteChange?: import("./private-note.js").PrivateNoteWriteResult["privateNoteChange"];
 }
 interface ProjectTitleChange {
   readonly title: string;
@@ -298,6 +301,8 @@ export const researchCommands = [
   "profile.save",
   "manuscript.create",
   "manuscript.save",
+  "privateNote.create",
+  "privateNote.save",
   "stage.transition",
   "project.confirmSetup",
   "project.rejectSetup",

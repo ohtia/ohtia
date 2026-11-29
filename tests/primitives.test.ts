@@ -288,7 +288,10 @@ describe("tabs and layers", () => {
     await key(tabs[1]!, "Delete");
     expect(close).toHaveBeenCalledWith("two");
     const sibling = container.querySelector('[aria-label="Close Two"]')!;
-    expect(sibling.parentElement).toBe(tabs[1]!.parentElement);
+    // The icon button keeps its tooltip anchor but is never nested in the tab control.
+    expect(sibling.closest('[role="tab"]')).toBeNull();
+    expect(sibling.closest("[data-tab-owner]")).toBe(tabs[1]!.parentElement);
+    expect(sibling.querySelector("svg")).not.toBeNull();
     await click(sibling);
     expect(close).toHaveBeenCalledTimes(2);
     expect(container.querySelector('[role="tabpanel"][hidden]')!.textContent).toBe("Second");

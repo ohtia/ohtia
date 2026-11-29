@@ -138,7 +138,7 @@
       "foreground": "content.primary"
     },
     {
-      "selector": ".primitive-field input, .primitive-field select",
+      "selector": ".primitive-field input, .primitive-field select, .primitive-field textarea",
       "backgrounds": ["surface.page"],
       "minimum": 7,
       "foreground": "content.primary"
@@ -1497,6 +1497,36 @@
       "foreground": "content.secondary",
       "backgrounds": ["surface.page"],
       "minimum": 7
+    },
+    {
+      "selector": ".private-note-privacy",
+      "backgrounds": ["surface.page"],
+      "minimum": 7,
+      "foreground": "content.secondary"
+    },
+    {
+      "selector": ".private-note-unsaved",
+      "backgrounds": ["surface.page"],
+      "minimum": 7,
+      "foreground": "attention.content"
+    },
+    {
+      "selector": ".private-note-over",
+      "backgrounds": ["surface.page"],
+      "minimum": 7,
+      "foreground": "attention.content"
+    },
+    {
+      "selector": ".project-explorer-note-meta",
+      "backgrounds": ["surface.panel", "surface.emphasis"],
+      "minimum": 7,
+      "foreground": "content.secondary"
+    },
+    {
+      "selector": ".private-note-bar",
+      "backgrounds": ["surface.page"],
+      "minimum": 3,
+      "decorativeBorders": "border.subtle"
     }
   ],
   "overlays": [

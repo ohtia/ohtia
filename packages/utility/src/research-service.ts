@@ -16,6 +16,7 @@ import { TextStaging } from "./research-text.js";
 import { profileSaveHash } from "./thesis-profile.js";
 import { stageTransitionHash, stageTransitionPayload } from "./research-stage.js";
 import { manuscriptIntentHash, manuscriptSaveIntent } from "./manuscript-revisions.js";
+import { privateNoteIntent, privateNoteIntentHash } from "./private-notes.js";
 import { fitsResearchResult } from "./research-reads.js";
 import type { DurableStore } from "./storage.js";
 import type { DurableProvider } from "./durable-provider.js";
@@ -234,7 +235,11 @@ export class ResearchService {
       respond(failure("unauthorized"));
       return true;
     }
-    if (request.operation === "profile.stagePart" || request.operation === "manuscript.stagePart") {
+    if (
+      request.operation === "profile.stagePart" ||
+      request.operation === "manuscript.stagePart" ||
+      request.operation === "privateNote.stagePart"
+    ) {
       respond(
         this.staging.part(
           request.windowGeneration,
@@ -295,6 +300,61 @@ export class ResearchService {
         operationId,
         payload: { projectId, draftId, expectedRevisionId, saveReason, markdown: text.value },
       });
+      return true;
+    }
+    if (request.operation === "privateNote.create" || request.operation === "privateNote.save") {
+      const { operation, operationId, windowGeneration } = request;
+      const { subscriptionId, ...payload } = request.payload;
+      const receipt = await this.storage.readResearchReceipt(
+        operationId,
+        operation,
+        privateNoteIntentHash(payload.projectId, privateNoteIntent(operation, payload)),
+      );
+      if (scopeKey && this.streams.get(scopeKey) !== selected) {
+        respond(failure("stale_generation"));
+        return true;
+      }
+      if (!receipt.ok || receipt.value) {
+        this.staging.discard(windowGeneration, operationId, subscriptionId);
+        respond(receipt);
+        return true;
+      }
+      const body =
+        typeof payload.body === "string"
+          ? { ok: true as const, value: payload.body }
+          : this.staging.take(windowGeneration, operationId, payload.body, subscriptionId);
+      this.staging.discard(windowGeneration, operationId, subscriptionId);
+      if (!body.ok) {
+        respond(body);
+        return true;
+      }
+      const result = await this.storage.executeResearchCommand(
+        request.operation === "privateNote.create"
+          ? {
+              command: request.operation,
+              operationId,
+              payload: {
+                projectId: payload.projectId,
+                title: payload.title,
+                body: body.value,
+                reference: payload.reference,
+              },
+            }
+          : {
+              command: request.operation,
+              operationId,
+              payload: {
+                projectId: payload.projectId,
+                noteId: request.payload.noteId,
+                expectedSequence: request.payload.expectedSequence,
+                title: payload.title,
+                body: body.value,
+                reference: payload.reference,
+              },
+            },
+      );
+      respond(result, true);
+      if (result.ok) await this.publish().catch(this.providerFailure);
       return true;
     }
     if (isResearchMutation(request.operation)) {
