@@ -651,6 +651,7 @@
     "tests/connections-panel.test.ts::agent rows in Settings › Agents > shows another window's change on a closed row::case-0",
     "tests/connections-panel.test.ts::agent rows in Settings › Agents > starts with the row of the agent a notice named open::case-0",
     "tests/connections-panel.test.ts::agent rows in Settings › Agents > summarizes an inherited effort override and an unlisted service as its selects name them::case-0",
+    "tests/connections-panel.test.ts::agent rows in Settings › Agents > the Model combobox > announces an empty result once the query stays unchanged for 500 ms::case-0",
     "tests/connections-panel.test.ts::agent rows in Settings › Agents > the Model combobox > filters a Korean input-method composition only when it ends::case-0",
     "tests/connections-panel.test.ts::agent rows in Settings › Agents > the Model combobox > filters by name and identifier, ignoring case and accents, in the service's order::case-0",
     "tests/connections-panel.test.ts::agent rows in Settings › Agents > the Model combobox > offers every model of a list of 1,500 in order and finds one by typing::case-0",

@@ -2399,15 +2399,88 @@ describe("agent rows in Settings › Agents", () => {
       expect(agentInput.getAttribute("aria-activedescendant")).toBe(
         modelList(agentInput)!.querySelector('[data-model-option="gpt-sol"]')!.id,
       );
-      await type(agentInput, "zzz");
-      expect(listedModels(agentInput)).toEqual(["Default · ChatGPT · First model"]);
-      expect(virgilio.querySelector('[role="status"]')?.textContent).toBe("No models match “zzz”.");
-      expect(virgilio.querySelector(".model-combobox-empty")?.textContent).toBe(
-        "No models match “zzz”.",
-      );
-      await type(agentInput, "s");
-      expect(virgilio.querySelector(".model-combobox-empty")).toBeNull();
-      expect(virgilio.querySelector('[role="status"]')?.textContent).toBe("");
+      vi.useFakeTimers();
+      try {
+        await type(agentInput, "zzz");
+        expect(listedModels(agentInput)).toEqual(["Default · ChatGPT · First model"]);
+        // The visible text follows the query at once; the status waits for a pause in typing.
+        expect(virgilio.querySelector('[role="status"]')?.textContent).toBe("");
+        expect(virgilio.querySelector(".model-combobox-empty")?.textContent).toBe(
+          "No models match “zzz”.",
+        );
+        expect(virgilio.querySelector(".model-combobox-empty")?.getAttribute("aria-hidden")).toBe(
+          "true",
+        );
+        await act(async () => vi.advanceTimersByTimeAsync(500));
+        expect(virgilio.querySelector('[role="status"]')?.textContent).toBe(
+          "No models match “zzz”.",
+        );
+        await type(agentInput, "s");
+        expect(virgilio.querySelector(".model-combobox-empty")).toBeNull();
+        expect(virgilio.querySelector('[role="status"]')?.textContent).toBe("");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("announces an empty result once the query stays unchanged for 500 ms", async () => {
+      const t = render([defaultRow], { list: list(() => ({ chatgpt, anthropic })) });
+      await t.mount();
+      const input = await openModels(defaults(t.container));
+      const status = () => defaults(t.container).querySelector('[role="status"]')?.textContent;
+      const visible = () =>
+        defaults(t.container).querySelector(".model-combobox-empty")?.textContent;
+      const wait = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+      vi.useFakeTimers();
+      try {
+        // Each keystroke restarts the wait; only the final query is announced.
+        await type(input, "z");
+        expect(visible()).toBe("No models match “z”.");
+        await wait(300);
+        await type(input, "zz");
+        await wait(300);
+        await type(input, "zzz");
+        expect(visible()).toBe("No models match “zzz”.");
+        await wait(499);
+        expect(status()).toBe("");
+        await wait(1);
+        expect(status()).toBe("No models match “zzz”.");
+        // A new query clears the status at once and waits again.
+        await type(input, "zzzz");
+        expect(status()).toBe("");
+        await wait(500);
+        expect(status()).toBe("No models match “zzzz”.");
+        // A match before the pause ends cancels the announcement.
+        await type(input, "q");
+        await wait(200);
+        await type(input, "sol");
+        await wait(600);
+        expect(status()).toBe("");
+        // So does Escape, which closes the list and restores the confirmed text.
+        await type(input, "q");
+        await wait(200);
+        await press(input, "Escape");
+        await wait(600);
+        expect(status()).toBe("");
+        expect(input.value).toBe("First model");
+        // And leaving the field.
+        await type(input, "q");
+        await wait(200);
+        await act(async () => {
+          input.blur();
+        });
+        await wait(600);
+        expect(status()).toBe("");
+        // Unmounting before the pause ends leaves no timer behind.
+        await openModels(defaults(t.container));
+        await type(input, "q");
+        await wait(200);
+        const pending = vi.getTimerCount();
+        await t.mount(false);
+        expect(vi.getTimerCount()).toBe(pending - 1);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("works with the keyboard alone, saving at once and keeping focus in the field", async () => {

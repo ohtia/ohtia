@@ -22,6 +22,9 @@ export function matchingModels(models: readonly ModelChoice[], query: string) {
     : models;
 }
 
+/** How long the query must stay unchanged before an empty result is announced. */
+const emptyAnnouncementDelay = 500;
+
 const isEnter = (event: { key: string; code: string }) =>
   event.key === "Enter" || event.code === "Enter" || event.code === "NumpadEnter";
 
@@ -110,6 +113,18 @@ export function ModelCombobox({
   };
   const empty =
     open && query && !filtered.length ? message(locale, "agents.noModelMatches", { query }) : "";
+  // The status speaks the empty result once typing pauses, not once per keystroke.
+  const [settledEmpty, setSettledEmpty] = useState("");
+  useEffect(() => {
+    setSettledEmpty("");
+    if (!empty) return;
+    const timer = setTimeout(() => {
+      setSettledEmpty(empty);
+    }, emptyAnnouncementDelay);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [empty]);
   const choose = (option: ModelChoice | undefined) => {
     if (!option || option.disabled || locked) return;
     close();
@@ -118,7 +133,7 @@ export function ModelCombobox({
   return (
     <div className="model-combobox">
       <span className="primitive-announcement" role="status" aria-live="polite" aria-atomic="true">
-        {empty}
+        {settledEmpty}
       </span>
       <label htmlFor={id}>{label}</label>
       <input
