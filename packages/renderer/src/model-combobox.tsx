@@ -91,6 +91,9 @@ export function ModelCombobox({
     (query ? (filtered[0] ?? matches[0]) : matches.find((option) => option.value === value)) ??
     matches[0];
   const activeIndex = active ? matches.indexOf(active) : -1;
+  // With nothing to show, the popup is reported collapsed and not rendered, while the field stays
+  // in its typing state so that Escape still restores the confirmed text.
+  const expanded = open && matches.length > 0;
   const optionId = (index: number) => `${listId}-${String(index)}`;
   useEffect(() => {
     if (open && activeIndex >= 0)
@@ -141,9 +144,9 @@ export function ModelCombobox({
         id={id}
         role="combobox"
         aria-autocomplete="list"
-        aria-expanded={open}
-        aria-controls={open ? listId : undefined}
-        aria-activedescendant={open && activeIndex >= 0 ? optionId(activeIndex) : undefined}
+        aria-expanded={expanded}
+        aria-controls={expanded ? listId : undefined}
+        aria-activedescendant={expanded && activeIndex >= 0 ? optionId(activeIndex) : undefined}
         aria-describedby={describedBy}
         aria-disabled={locked || undefined}
         data-model-value={value}
@@ -223,7 +226,7 @@ export function ModelCombobox({
         }}
       />
       {after}
-      {open && (
+      {expanded && (
         <div
           ref={list}
           id={listId}

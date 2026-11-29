@@ -70,6 +70,9 @@ export async function verifyAgentsSpecimen(page, url, engine, output) {
         await expect(panel.locator('[role="option"]')).toHaveCount(2);
         await first.fill("zzz");
         await expect(panel.locator(".model-combobox-empty")).toBeVisible();
+        // With no option to show, no empty list is rendered and the popup reads collapsed.
+        await expect(panel.locator('[role="listbox"]')).toHaveCount(0);
+        await expect(first).toHaveAttribute("aria-expanded", "false");
         expect(await panel.evaluate(layoutProblems)).toEqual({ clipped: [], overlapping: false });
         await page.keyboard.press("Escape");
         await expect(first).toHaveAttribute("aria-expanded", "false");
