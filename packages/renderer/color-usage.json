@@ -1533,6 +1533,49 @@
       "backgrounds": ["surface.page"],
       "minimum": 3,
       "decorativeBorders": "border.subtle"
+    },
+    {
+      "selector": ".model-combobox input",
+      "foreground": "content.primary",
+      "backgrounds": ["surface.panel"],
+      "minimum": 7
+    },
+    {
+      "selector": ".model-combobox input[aria-disabled=\"true\"],\n.model-combobox input:disabled",
+      "foreground": "content.secondary",
+      "backgrounds": ["surface.panel"],
+      "minimum": 7
+    },
+    {
+      "selector": ".model-combobox-list",
+      "foreground": "content.primary",
+      "backgrounds": ["surface.panel"],
+      "minimum": 7,
+      "decorativeBorders": "border.subtle"
+    },
+    {
+      "selector": ".model-combobox-option small",
+      "foreground": "content.secondary",
+      "backgrounds": ["surface.panel", "surface.emphasis"],
+      "minimum": 7
+    },
+    {
+      "selector": ".model-combobox-option[aria-selected=\"true\"]",
+      "foreground": "content.primary",
+      "backgrounds": ["surface.emphasis"],
+      "minimum": 7
+    },
+    {
+      "selector": ".model-combobox-option[aria-disabled=\"true\"]",
+      "foreground": "content.secondary",
+      "backgrounds": ["surface.panel", "surface.emphasis"],
+      "minimum": 7
+    },
+    {
+      "selector": ".model-combobox-empty",
+      "foreground": "content.secondary",
+      "backgrounds": ["surface.page"],
+      "minimum": 7
     }
   ],
   "overlays": [

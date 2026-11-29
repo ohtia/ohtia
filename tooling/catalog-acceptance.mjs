@@ -1,6 +1,7 @@
 import { verifyProjectSelectorSpecimen } from "./catalog-project-selector.mjs";
 import { verifyTaskNoticeSpecimen } from "./catalog-task-notices.mjs";
 import { verifyConnectionsSpecimen } from "./catalog-connections.mjs";
+import { verifyAgentsSpecimen } from "./catalog-agents.mjs";
 import { verifyComposerSpecimen } from "./catalog-composer.mjs";
 import { verifyConversationSpecimen } from "./catalog-conversation.mjs";
 /* global document, window, getComputedStyle */
@@ -204,6 +205,13 @@ export async function verifyCatalog(page, url, engine, output) {
       connections = await verifyConnectionsSpecimen(connectionsPage, url, engine, output);
     } finally {
       await connectionsPage.close();
+    }
+    const agentsPage = await browser.newPage();
+    let agents;
+    try {
+      agents = await verifyAgentsSpecimen(agentsPage, url, engine, output);
+    } finally {
+      await agentsPage.close();
     }
     await verifyWorkspaceSpecimen(page, url, engine, output);
     await verifyThesisProfileSpecimen(page, url, engine, output);
@@ -472,6 +480,7 @@ export async function verifyCatalog(page, url, engine, output) {
       composer,
       notices,
       connections,
+      agents,
       commandDiscovery,
       limitations: [
         "Portable catalog only; native IME, packaged zoom and manual assistive qualification are separate.",

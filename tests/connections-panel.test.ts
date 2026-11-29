@@ -28,11 +28,52 @@ import {
 import { ConnectionsPanel } from "../packages/renderer/src/connections-panel.js";
 import { windowConnectionSubscription } from "../packages/renderer/src/connection-subscription.js";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+// jsdom lays nothing out; the Model combobox scrolls its active option into view.
+Element.prototype.scrollIntoView = vi.fn();
 const roots: Root[] = [];
 afterEach(async () => {
   for (const root of roots.splice(0)) await act(async () => root.unmount());
   document.body.replaceChildren();
 });
+/** The Model combobox of a scope; its value is the shown text and `data-model-value` the choice. */
+const modelField = (scope: ParentNode) =>
+  scope.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+const press = (target: Element, key: string, init: KeyboardEventInit = {}) =>
+  act(async () => {
+    target.dispatchEvent(
+      new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }),
+    );
+  });
+/** The open listbox of a Model combobox. */
+const modelList = (input: HTMLInputElement) =>
+  document.getElementById(input.getAttribute("aria-controls") ?? "");
+/** The option names of an open Model combobox, in order. */
+const listedModels = (input: HTMLInputElement) =>
+  [...(modelList(input)?.querySelectorAll('[role="option"]') ?? [])].map(
+    (option) => option.querySelector("span")?.textContent,
+  );
+/** Focuses a Model combobox and opens its list. */
+async function openModels(scope: ParentNode) {
+  const input = modelField(scope);
+  await act(async () => {
+    input.focus();
+  });
+  if (input.getAttribute("aria-expanded") !== "true") await press(input, "ArrowDown");
+  return input;
+}
+/** One option of a Model combobox, opening its list. */
+async function modelOption(scope: ParentNode, value: string) {
+  const input = await openModels(scope);
+  return modelList(input)!.querySelector<HTMLElement>(`[data-model-option="${value}"]`)!;
+}
+const optionDisabled = (option: Element) => option.getAttribute("aria-disabled") === "true";
+/** Chooses a model with the pointer, as a researcher clicking an option. */
+async function pickModel(scope: ParentNode, value: string) {
+  const option = await modelOption(scope, value);
+  await act(async () => {
+    option.click();
+  });
+}
 const initial: ConnectionSnapshot = {
   connection: "chatgpt",
   display_name: "Synthetic service",
@@ -530,10 +571,20 @@ it("confirms the first default model inline with the complete stored catalog", a
   expect(group.querySelector("h4")?.textContent).toBe(
     "Which default model should your agents use?",
   );
-  const selector = group.querySelector("select")!;
+  const selector = modelField(group);
   expect(document.activeElement).toBe(selector);
-  expect([...selector.options].map(({ text }) => text)).toEqual(["First model", "Second model"]);
-  expect(selector.value).toBe("first");
+  expect(selector.value).toBe("First model");
+  expect(selector.dataset.modelValue).toBe("first");
+  await press(selector, "ArrowDown");
+  expect(listedModels(selector)).toEqual(["First model", "Second model"]);
+  await press(selector, "Escape");
+  // Choosing in the question only selects; "Save default model" saves.
+  await press(selector, "ArrowDown");
+  await press(selector, "ArrowDown");
+  await press(selector, "Enter");
+  expect(selector.value).toBe("Second model");
+  expect(selector.dataset.modelValue).toBe("second");
+  expect(document.activeElement).toBe(selector);
   const actions = group.closest(".connection-row")?.querySelector(".connection-actions");
   expect(actions?.textContent).toContain("Test connection");
   expect(group.compareDocumentPosition(actions!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -558,7 +609,7 @@ it("confirms the first default model inline with the complete stored catalog", a
     expect.any(String),
     expect.objectContaining({
       connection: "chatgpt",
-      model: "first",
+      model: "second",
       source: "first_connection",
     }),
   );
@@ -623,8 +674,8 @@ it("shows the OpenAI catalog date and refreshes account age on both settings sur
   try {
     vi.setSystemTime(new Date(updatedAt));
     await act(async () => root.render(createElement(Host)));
-    const selector = container.querySelector("select")!;
-    expect(selector.value).toBe("gpt-6-astra");
+    const selector = modelField(container);
+    expect(selector.dataset.modelValue).toBe("gpt-6-astra");
     const description = document.getElementById(selector.getAttribute("aria-describedby")!);
     expect(description?.textContent).toContain("Models Ohtia hasn’t checked yet aren’t listed.");
     const source =
@@ -869,20 +920,19 @@ it("waits for a model choice before changing the service for an agent", async ()
   expect(change.getAttribute("aria-expanded")).toBe("true");
   expect(choices.hidden).toBe(false);
   expect(document.activeElement).toBe(change);
-  const [service, model, effort] = [...josefa.querySelectorAll("select")];
-  expect(model!.selectedOptions[0]?.textContent).toBe("Default · ChatGPT · First model");
+  const [service, effort] = [...josefa.querySelectorAll("select")];
+  const model = modelField(josefa);
+  expect(model.value).toBe("Default · ChatGPT · First model");
   expect(effort!.disabled).toBe(true);
   await act(async () => {
     service!.value = "anthropic";
     service!.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  expect(model!.selectedOptions[0]?.textContent).toBe("Choose a model");
+  expect(model.value).toBe("");
+  expect(model.placeholder).toBe("Choose a model");
   expect(josefa.textContent).toContain("Choose a model first.");
   expect(replace).not.toHaveBeenCalled();
-  await act(async () => {
-    model!.value = "other";
-    model!.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await pickModel(josefa, "other");
   expect(replace).toHaveBeenCalledExactlyOnceWith(
     expect.any(String),
     expect.objectContaining({
@@ -892,8 +942,8 @@ it("waits for a model choice before changing the service for an agent", async ()
       inherit: false,
     }),
   );
-  expect(model!.selectedOptions[0]?.textContent).toBe("Other model");
-  expect(model!.getAttribute("aria-disabled")).toBe("true");
+  expect(model.value).toBe("Other model");
+  expect(model.getAttribute("aria-disabled")).toBe("true");
   const read = (result: Promise<Outcome<AgentPreferences>>) => ({
     result,
     cancel() {},
@@ -913,13 +963,13 @@ it("waits for a model choice before changing the service for an agent", async ()
   await act(async () => {
     pendingRead.resolve({ ok: true, value: preferences });
   });
-  expect(model!.selectedOptions[0]?.textContent).toBe("Other model");
-  expect(model!.getAttribute("aria-disabled")).toBe("true");
+  expect(model.value).toBe("Other model");
+  expect(model.getAttribute("aria-disabled")).toBe("true");
   await act(async () => {
     changedRead.resolve({ ok: true, value: preferences });
   });
   expect(summary()).toBe("Anthropic · API key · Other model");
-  expect(model!.getAttribute("aria-disabled")).toBeNull();
+  expect(model.getAttribute("aria-disabled")).toBeNull();
   expect(effort!.disabled).toBe(false);
   expect([...effort!.options].map(({ text }) => text)).toEqual(["Model default", "high"]);
 
@@ -958,10 +1008,7 @@ it("waits for a model choice before changing the service for an agent", async ()
   });
   expect(effort!.value).toBe("high");
 
-  await act(async () => {
-    model!.value = "basic";
-    model!.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await pickModel(josefa, "basic");
   expect(replace).toHaveBeenLastCalledWith(
     expect.any(String),
     expect.objectContaining({
@@ -995,13 +1042,9 @@ it("waits for a model choice before changing the service for an agent", async ()
     );
   });
   expect(refresh("Anthropic").getAttribute("aria-disabled")).toBeNull();
-  expect(model!.value).toBe("basic");
+  expect(model.dataset.modelValue).toBe("basic");
 
-  const chooseModel = (choice: string) =>
-    act(async () => {
-      model!.value = choice;
-      model!.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+  const chooseModel = (choice: string) => pickModel(josefa, choice);
   const chooseAction = (label: string) =>
     [...josefa.querySelectorAll("button")].find((candidate) => candidate.textContent === label)!;
   replace.mockImplementationOnce(() => ({
@@ -1009,10 +1052,10 @@ it("waits for a model choice before changing the service for an agent", async ()
     cancel() {},
   }));
   await chooseModel(":default");
-  expect(model!.value).toBe("basic");
+  expect(model.dataset.modelValue).toBe("basic");
   expect(josefa.querySelector('[role="alert"]')?.textContent).toContain("Basic model");
   await act(async () => chooseAction("Try again").click());
-  expect(model!.selectedOptions[0]?.textContent).toBe("Default · ChatGPT · First model");
+  expect(model.value).toBe("Default · ChatGPT · First model");
   expect(replace).toHaveBeenLastCalledWith(
     expect.any(String),
     expect.objectContaining({
@@ -1030,7 +1073,7 @@ it("waits for a model choice before changing the service for an agent", async ()
   expect(josefa.textContent).toContain("Another window saved Model for Josefa meanwhile.");
   await act(async () => chooseAction("Choose again").click());
   expect(document.activeElement).toBe(model);
-  expect(model!.value).toBe(":default");
+  expect(model.dataset.modelValue).toBe(":default");
 
   const own = preferences.preferences.find((row) => row.target === "josefa")!;
   preferences = {
@@ -1053,7 +1096,7 @@ it("waits for a model choice before changing the service for an agent", async ()
   expect(josefa.textContent).toContain(
     "Another window changed Service for Josefa to Anthropic · API key.",
   );
-  expect(model!.value).toBe("basic");
+  expect(model.dataset.modelValue).toBe("basic");
 
   const currentRead = Promise.withResolvers<Outcome<AgentPreferences>>();
   listAgentPreferences.mockImplementationOnce(() => read(currentRead.promise));
@@ -1740,7 +1783,8 @@ describe("agent rows in Settings › Agents", () => {
     expect(t.container.querySelector(".agent-rows > h3")?.textContent).toBe("Each agent");
     const defaults = t.container.querySelector<HTMLElement>(".agent-settings > .agent-choice")!;
     expect(defaults.querySelector("h3")?.textContent).toBe("Default model");
-    expect(defaults.querySelectorAll("select")).toHaveLength(3);
+    expect(defaults.querySelectorAll("select")).toHaveLength(2);
+    expect(defaults.querySelectorAll('input[role="combobox"]')).toHaveLength(1);
     expect(defaults.querySelector("button[aria-expanded]")).toBeNull();
     const virgilio = t.agent("virgilio");
     expect(virgilio.element.querySelector(".voice-label svg")).not.toBeNull();
@@ -1795,11 +1839,7 @@ describe("agent rows in Settings › Agents", () => {
     await act(async () => {
       josefa.button.click();
     });
-    const model = josefa.element.querySelectorAll("select")[1]!;
-    await act(async () => {
-      model.value = "first";
-      model.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await pickModel(josefa.element, "first");
     expect(josefa.element.querySelector('[role="alert"]')).not.toBeNull();
     expect(josefa.button.getAttribute("aria-disabled")).toBe("true");
     await act(async () => {
@@ -1911,13 +1951,12 @@ describe("agent rows in Settings › Agents", () => {
         expect(agent.button.getAttribute("aria-expanded")).toBe("true");
         expect(notices(agent.element)).toEqual([goneText]);
       }
-      const model = defaults(t.container).querySelectorAll("select")[1]!;
-      expect(model.value).toBe("gone");
-      expect([...model.options].map((option) => [option.textContent, option.disabled])).toEqual([
-        ["Choose a model", true],
-        ["Gone model", true],
-        ["First model", false],
-      ]);
+      const model = modelField(defaults(t.container));
+      expect(model.dataset.modelValue).toBe("gone");
+      expect(model.value).toBe("Gone model");
+      // The saved model keeps its name in the field and is not offered as a match.
+      await openModels(defaults(t.container));
+      expect(listedModels(model)).toEqual(["First model"]);
       expect(replace).not.toHaveBeenCalled();
     });
 
@@ -2012,7 +2051,7 @@ describe("agent rows in Settings › Agents", () => {
     it("describes the Model select with the notice", async () => {
       const t = render([gone]);
       await t.mount();
-      const model = defaults(t.container).querySelectorAll("select")[1]!;
+      const model = modelField(defaults(t.container));
       const notice = defaults(t.container).querySelector(".connection-attention")!;
       expect(model.getAttribute("aria-describedby")).toBe(notice.id);
       expect(notice.id).not.toBe("");
@@ -2026,7 +2065,8 @@ describe("agent rows in Settings › Agents", () => {
         service.value = "anthropic";
         service.dispatchEvent(new Event("change", { bubbles: true }));
       });
-      expect(defaults(t.container).querySelectorAll("select")[1]!.value).toBe("");
+      expect(modelField(defaults(t.container)).value).toBe("");
+      expect(modelField(defaults(t.container)).dataset.modelValue).toBe("");
       expect(notices(defaults(t.container))).toEqual([goneText]);
     });
 
@@ -2042,11 +2082,7 @@ describe("agent rows in Settings › Agents", () => {
       })) as unknown as FoundationPort["replaceAgentPreference"];
       const t = render([gone], { replace });
       await t.mount();
-      const model = defaults(t.container).querySelectorAll("select")[1]!;
-      await act(async () => {
-        model.value = "first";
-        model.dispatchEvent(new Event("change", { bubbles: true }));
-      });
+      await pickModel(defaults(t.container), "first");
       expect(replace).toHaveBeenCalledTimes(1);
       expect(notices(defaults(t.container))).toEqual([goneText]);
       await t.update([{ ...defaultRow, revision: 2 }]);
@@ -2076,10 +2112,7 @@ describe("agent rows in Settings › Agents", () => {
       modelName: "Claude Opus 5.5",
       inherit: false,
     });
-    const inheritOption = (element: Element) =>
-      element
-        .querySelectorAll("select")[1]!
-        .querySelector<HTMLOptionElement>('option[value=":default"]')!;
+    const inheritOption = (element: Element) => modelOption(element, ":default");
     const chatgptList =
       (offered: () => boolean, hold?: (resolve: () => void) => void) =>
       (input: ProviderModelPageInput) => {
@@ -2121,27 +2154,35 @@ describe("agent rows in Settings › Agents", () => {
       })) as unknown as FoundationPort["replaceAgentPreference"];
       const t = render([gone, ownOpus], { replace });
       await t.mount();
-      const virgilio = inheritOption(t.agent("virgilio").element);
-      expect(virgilio.disabled).toBe(true);
+      const virgilio = await inheritOption(t.agent("virgilio").element);
+      expect(optionDisabled(virgilio)).toBe(true);
       expect(virgilio.textContent).toBe("Default · ChatGPT · Gone model");
-      expect(t.agent("virgilio").element.querySelectorAll("select")[1]!.value).toBe(":default");
-      const josefa = inheritOption(t.agent("josefa").element);
-      expect(josefa.disabled).toBe(true);
-      expect(t.agent("josefa").element.querySelectorAll("select")[1]!.value).toBe("opus");
+      expect(modelField(t.agent("virgilio").element).dataset.modelValue).toBe(":default");
+      // A disabled option cannot be chosen, with the pointer or with Enter.
+      await act(async () => {
+        virgilio.click();
+      });
+      const josefa = await inheritOption(t.agent("josefa").element);
+      expect(optionDisabled(josefa)).toBe(true);
+      const field = modelField(t.agent("josefa").element);
+      await press(field, "ArrowUp");
+      expect(field.getAttribute("aria-activedescendant")).toBe(josefa.id);
+      await press(field, "Enter");
+      expect(field.dataset.modelValue).toBe("opus");
       expect(replace).not.toHaveBeenCalled();
     });
 
     it("keeps it enabled for an offered default and for a default never judged", async () => {
       const offered = render([defaultRow, ownOpus]);
       await offered.mount();
-      expect(inheritOption(offered.agent("virgilio").element).disabled).toBe(false);
-      expect(inheritOption(offered.agent("josefa").element).disabled).toBe(false);
+      expect(optionDisabled(await inheritOption(offered.agent("virgilio").element))).toBe(false);
+      expect(optionDisabled(await inheritOption(offered.agent("josefa").element))).toBe(false);
       const unread = render([gone, ownOpus], {
         list: () => ({ result: new Promise(() => {}), cancel() {} }),
       });
       await unread.mount();
-      expect(inheritOption(unread.agent("virgilio").element).disabled).toBe(false);
-      expect(inheritOption(unread.agent("josefa").element).disabled).toBe(false);
+      expect(optionDisabled(await inheritOption(unread.agent("virgilio").element))).toBe(false);
+      expect(optionDisabled(await inheritOption(unread.agent("josefa").element))).toBe(false);
     });
 
     it("keeps the judgement while the list updates and enables it once the list offers the model", async () => {
@@ -2154,16 +2195,16 @@ describe("agent rows in Settings › Agents", () => {
         ) as unknown as FoundationPort["listProviderModels"],
       });
       await t.mount();
-      expect(inheritOption(t.agent("josefa").element).disabled).toBe(true);
+      expect(optionDisabled(await inheritOption(t.agent("josefa").element))).toBe(true);
       offered = true;
       await t.relist("chatgpt");
       expect(releases).not.toEqual([]);
-      expect(inheritOption(t.agent("josefa").element).disabled).toBe(true);
+      expect(optionDisabled(await inheritOption(t.agent("josefa").element))).toBe(true);
       await act(async () => {
         for (const release of releases) release();
       });
-      expect(inheritOption(t.agent("josefa").element).disabled).toBe(false);
-      expect(inheritOption(t.agent("virgilio").element).disabled).toBe(false);
+      expect(optionDisabled(await inheritOption(t.agent("josefa").element))).toBe(false);
+      expect(optionDisabled(await inheritOption(t.agent("virgilio").element))).toBe(false);
     });
 
     it("keeps it disabled while the default's save is pending and enables it once saved", async () => {
@@ -2178,19 +2219,13 @@ describe("agent rows in Settings › Agents", () => {
       })) as unknown as FoundationPort["replaceAgentPreference"];
       const t = render([gone, ownOpus], { replace });
       await t.mount();
-      const model = t.container
-        .querySelector(".agent-settings > .agent-choice")!
-        .querySelectorAll("select")[1]!;
-      await act(async () => {
-        model.value = "first";
-        model.dispatchEvent(new Event("change", { bubbles: true }));
-      });
+      await pickModel(t.container.querySelector(".agent-settings > .agent-choice")!, "first");
       expect(replace).toHaveBeenCalledTimes(1);
-      expect(inheritOption(t.agent("josefa").element).disabled).toBe(true);
+      expect(optionDisabled(await inheritOption(t.agent("josefa").element))).toBe(true);
       await t.update([{ ...defaultRow, revision: 2 }, ownOpus]);
       await act(async () => finish?.());
-      const josefa = inheritOption(t.agent("josefa").element);
-      expect(josefa.disabled).toBe(false);
+      const josefa = await inheritOption(t.agent("josefa").element);
+      expect(optionDisabled(josefa)).toBe(false);
       expect(josefa.textContent).toBe("Default · ChatGPT · First model");
     });
   });
@@ -2286,5 +2321,442 @@ describe("agent rows in Settings › Agents", () => {
       josefa.button.click();
     });
     expect(josefa.button.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  describe("the Model combobox", () => {
+    const setInput = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    /** Types into a field as the browser does, replacing its text. */
+    const type = (input: HTMLInputElement, text: string) =>
+      act(async () => {
+        setInput.call(input, text);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    const compose = (input: HTMLInputElement, phase: "compositionstart" | "compositionend") =>
+      act(async () => {
+        input.dispatchEvent(new CompositionEvent(phase, { bubbles: true }));
+      });
+    /** A paged model list per connection, as main serves it in pages within the port bound. */
+    const paged =
+      (models: () => Record<string, readonly object[]>) => (input: ProviderModelPageInput) => {
+        const all = models()[input.connection] ?? [];
+        const page = all.slice(input.cursor, input.cursor + input.count);
+        return call({
+          connection: input.connection,
+          list_revision: input.list_revision,
+          models: page,
+          nextCursor: input.cursor + page.length,
+          hasMore: input.cursor + page.length < all.length,
+        });
+      };
+    const list = (models: () => Record<string, readonly object[]>) =>
+      paged(models) as unknown as FoundationPort["listProviderModels"];
+    const defaults = (container: HTMLElement) =>
+      container.querySelector<HTMLElement>(".agent-settings > .agent-choice")!;
+    const chatgpt = [
+      { id: "first", name: "First model", effortSupport: "unknown" },
+      { id: "cafe-1", name: "Café Noir", effortSupport: "unknown" },
+      { id: "gpt-sol", name: "Sol", effortSupport: "unknown" },
+      { id: "other-cafe", name: "Brew", effortSupport: "unknown" },
+    ];
+    const anthropic = [{ id: "opus", name: "Claude Opus 5.5", effortSupport: "unknown" }];
+    const ownOpus = row("josefa", {
+      connection: "anthropic",
+      model: "opus",
+      modelName: "Claude Opus 5.5",
+      inherit: false,
+    });
+
+    it("filters by name and identifier, ignoring case and accents, in the service's order", async () => {
+      const t = render([defaultRow], { list: list(() => ({ chatgpt, anthropic })) });
+      await t.mount();
+      const input = await openModels(defaults(t.container));
+      expect(input.getAttribute("aria-autocomplete")).toBe("list");
+      const listbox = modelList(input)!;
+      expect(listbox.getAttribute("role")).toBe("listbox");
+      expect(listbox.getAttribute("aria-label")).toBe("Model");
+      expect(listedModels(input)).toEqual(["First model", "Café Noir", "Sol", "Brew"]);
+      // Each option names the model and shows its identifier below.
+      const option = listbox.querySelector<HTMLElement>('[data-model-option="cafe-1"]')!;
+      expect(option.querySelector("small")?.textContent).toBe("cafe-1");
+      expect(document.getElementById(option.getAttribute("aria-describedby")!)?.textContent).toBe(
+        "cafe-1",
+      );
+      await type(input, "CAFE");
+      expect(listedModels(input)).toEqual(["Café Noir", "Brew"]);
+      await type(input, "gpt");
+      expect(listedModels(input)).toEqual(["Sol"]);
+      await type(input, "café");
+      expect(listedModels(input)).toEqual(["Café Noir", "Brew"]);
+      // The option to use the default stays first in an agent's combobox and is never filtered.
+      const virgilio = t.agent("virgilio").element;
+      await act(async () => {
+        t.agent("virgilio").button.click();
+      });
+      const agentInput = await openModels(virgilio);
+      await type(agentInput, "sol");
+      expect(listedModels(agentInput)).toEqual(["Default · ChatGPT · First model", "Sol"]);
+      // The first model match, not the pinned option, becomes active.
+      expect(agentInput.getAttribute("aria-activedescendant")).toBe(
+        modelList(agentInput)!.querySelector('[data-model-option="gpt-sol"]')!.id,
+      );
+      await type(agentInput, "zzz");
+      expect(listedModels(agentInput)).toEqual(["Default · ChatGPT · First model"]);
+      expect(virgilio.querySelector('[role="status"]')?.textContent).toBe("No models match “zzz”.");
+      expect(virgilio.querySelector(".model-combobox-empty")?.textContent).toBe(
+        "No models match “zzz”.",
+      );
+      await type(agentInput, "s");
+      expect(virgilio.querySelector(".model-combobox-empty")).toBeNull();
+      expect(virgilio.querySelector('[role="status"]')?.textContent).toBe("");
+    });
+
+    it("works with the keyboard alone, saving at once and keeping focus in the field", async () => {
+      let t!: ReturnType<typeof render>;
+      const replace = vi.fn((_operation: string, choice: ReplaceAgentPreference) => {
+        void t.update(
+          [{ ...defaultRow, revision: 2, model: choice.model, modelName: "Sol" }],
+          "default",
+        );
+        return call({ resultId: "019a8000-0000-7000-8000-000000000001" });
+      });
+      t = render([defaultRow], {
+        list: list(() => ({ chatgpt, anthropic })),
+        replace: replace as unknown as FoundationPort["replaceAgentPreference"],
+      });
+      await t.mount();
+      const input = modelField(defaults(t.container));
+      expect(input.value).toBe("First model");
+      expect(input.getAttribute("aria-expanded")).toBe("false");
+      expect(input.getAttribute("aria-controls")).toBeNull();
+      await act(async () => {
+        input.focus();
+      });
+      await press(input, "ArrowDown");
+      expect(input.getAttribute("aria-expanded")).toBe("true");
+      const options = () => [...modelList(input)!.querySelectorAll('[role="option"]')];
+      // Opening starts on the confirmed model.
+      expect(input.getAttribute("aria-activedescendant")).toBe(options()[0]!.id);
+      expect(options()[0]!.getAttribute("aria-selected")).toBe("true");
+      await press(input, "ArrowDown");
+      await press(input, "ArrowDown");
+      expect(input.getAttribute("aria-activedescendant")).toBe(options()[2]!.id);
+      expect(options()[2]!.getAttribute("aria-selected")).toBe("true");
+      expect(options()[0]!.getAttribute("aria-selected")).toBe("false");
+      await press(input, "ArrowUp");
+      await press(input, "ArrowDown");
+      await press(input, "Enter");
+      expect(replace).toHaveBeenCalledExactlyOnceWith(
+        expect.any(String),
+        expect.objectContaining({ target: "default", connection: "chatgpt", model: "gpt-sol" }),
+      );
+      expect(input.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe("Sol");
+      expect(input.dataset.modelValue).toBe("gpt-sol");
+      expect(defaults(t.container).textContent).toContain("Saved");
+      // Escape closes the list, restores the confirmed model and does not close Settings.
+      await press(input, "ArrowDown");
+      await type(input, "caf");
+      expect(input.value).toBe("caf");
+      let escape!: KeyboardEvent;
+      await act(async () => {
+        escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+        input.dispatchEvent(escape);
+      });
+      expect(escape.defaultPrevented).toBe(true);
+      expect(input.getAttribute("aria-expanded")).toBe("false");
+      expect(input.value).toBe("Sol");
+      // Leaving the field also closes the list without choosing.
+      await type(input, "first");
+      await act(async () => {
+        input.blur();
+      });
+      expect(input.getAttribute("aria-expanded")).toBe("false");
+      expect(input.value).toBe("Sol");
+      expect(replace).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      [
+        "rejected",
+        failure("storage_failed"),
+        "Default model could not be saved. The previous value, ChatGPT · First model, is retained.",
+      ],
+      ["conflicting", staleRevision(5), "Another window saved Default model meanwhile."],
+      ["uncertain", failure("uncertain"), "It is not yet known whether Default model was saved."],
+    ] as const)("shows the confirmed model again after a %s save", async (_kind, outcome, text) => {
+      const replace = vi.fn(() => ({ result: Promise.resolve(outcome), cancel() {} }));
+      const t = render([defaultRow], {
+        list: list(() => ({ chatgpt, anthropic })),
+        replace: replace as unknown as FoundationPort["replaceAgentPreference"],
+      });
+      await t.mount();
+      await pickModel(defaults(t.container), "gpt-sol");
+      expect(replace).toHaveBeenCalledOnce();
+      const input = modelField(defaults(t.container));
+      expect(input.value).toBe("First model");
+      expect(input.dataset.modelValue).toBe("first");
+      // The name shown below the field at narrow widths is the same confirmed model.
+      expect(defaults(t.container).querySelector(".agent-model-name")?.textContent).toBe(
+        "First model",
+      );
+      expect(document.activeElement).toBe(input);
+      expect(defaults(t.container).textContent).toContain(text);
+    });
+
+    it("offers every model of a list of 1,500 in order and finds one by typing", async () => {
+      const many = Array.from({ length: 1500 }, (_, index) => ({
+        id: index ? `model-${String(index)}` : "first",
+        name: index ? `Model ${String(index)}` : "First model",
+      }));
+      const replace = vi.fn(() => ({ result: new Promise(() => {}), cancel() {} }));
+      const t = render([defaultRow], {
+        list: list(() => ({ chatgpt: many, anthropic })),
+        replace: replace as unknown as FoundationPort["replaceAgentPreference"],
+      });
+      await t.mount();
+      const input = await openModels(defaults(t.container));
+      expect(listedModels(input)).toEqual(many.map(({ name }) => name));
+      await type(input, "model 1499");
+      expect(listedModels(input)).toEqual(["Model 1499"]);
+      await press(input, "Enter");
+      expect(replace).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ model: "model-1499" }),
+      );
+      expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    });
+
+    it("tells two models with the same name apart by their identifier", async () => {
+      const twins = [
+        { id: "first", name: "First model" },
+        { id: "vendor-a/same", name: "Same" },
+        { id: "vendor-b/same", name: "Same" },
+      ];
+      const replace = vi.fn(() => ({ result: new Promise(() => {}), cancel() {} }));
+      const t = render([defaultRow], {
+        list: list(() => ({ chatgpt: twins, anthropic })),
+        replace: replace as unknown as FoundationPort["replaceAgentPreference"],
+      });
+      await t.mount();
+      const input = await openModels(defaults(t.container));
+      await type(input, "same");
+      const options = [...modelList(input)!.querySelectorAll('[role="option"]')];
+      expect(options.map((option) => option.textContent)).toEqual([
+        "Samevendor-a/same",
+        "Samevendor-b/same",
+      ]);
+      await type(input, "vendor-b");
+      expect(listedModels(input)).toEqual(["Same"]);
+      await press(input, "Enter");
+      expect(replace).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ model: "vendor-b/same" }),
+      );
+    });
+
+    it("filters a Korean input-method composition only when it ends", async () => {
+      const korean = [
+        { id: "first", name: "First model" },
+        { id: "hangul", name: "한국어 모델" },
+      ];
+      const replace = vi.fn(() => ({ result: new Promise(() => {}), cancel() {} }));
+      const t = render([defaultRow], {
+        list: list(() => ({ chatgpt: korean, anthropic })),
+        replace: replace as unknown as FoundationPort["replaceAgentPreference"],
+      });
+      await t.mount();
+      const input = modelField(defaults(t.container));
+      await act(async () => {
+        input.focus();
+      });
+      await compose(input, "compositionstart");
+      await type(input, "ㅎ");
+      await type(input, "한");
+      expect(input.getAttribute("aria-expanded")).toBe("true");
+      expect(listedModels(input)).toEqual(["First model", "한국어 모델"]);
+      // The Enter that confirms the syllable does not choose a model.
+      await press(input, "Enter", { isComposing: true });
+      await compose(input, "compositionend");
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+      });
+      expect(replace).not.toHaveBeenCalled();
+      expect(listedModels(input)).toEqual(["한국어 모델"]);
+      await press(input, "Enter");
+      expect(replace).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ model: "hangul" }),
+      );
+    });
+
+    it("recomputes the matches when the list changes while the researcher types", async () => {
+      let refreshed = false;
+      const t = render([defaultRow, ownOpus], {
+        list: list(() => ({
+          chatgpt: refreshed
+            ? [...chatgpt, { id: "cafe-2", name: "Café Crème", effortSupport: "unknown" }]
+            : chatgpt,
+          anthropic,
+        })),
+      });
+      await t.mount();
+      const input = await openModels(defaults(t.container));
+      await type(input, "cafe");
+      await press(input, "ArrowDown");
+      const active = input.getAttribute("aria-activedescendant");
+      expect(listedModels(input)).toEqual(["Café Noir", "Brew"]);
+      refreshed = true;
+      await t.relist("chatgpt");
+      expect(input.getAttribute("aria-expanded")).toBe("true");
+      expect(input.value).toBe("cafe");
+      expect(listedModels(input)).toEqual(["Café Noir", "Brew", "Café Crème"]);
+      expect(input.getAttribute("aria-activedescendant")).toBe(active);
+      expect(input.dataset.modelValue).toBe("first");
+      await press(input, "Escape");
+      expect(input.value).toBe("First model");
+    });
+
+    it("works the same for a model of another service", async () => {
+      const replace = vi.fn(() => ({ result: new Promise(() => {}), cancel() {} }));
+      const t = render([defaultRow, ownOpus], {
+        list: list(() => ({
+          chatgpt,
+          anthropic: [...anthropic, { id: "sonnet", name: "Claude Sonnet 5.5" }],
+        })),
+        replace: replace as unknown as FoundationPort["replaceAgentPreference"],
+      });
+      await t.mount();
+      await act(async () => {
+        t.agent("josefa").button.click();
+      });
+      const input = await openModels(t.agent("josefa").element);
+      expect(listedModels(input)).toEqual([
+        "Default · ChatGPT · First model",
+        "Claude Opus 5.5",
+        "Claude Sonnet 5.5",
+      ]);
+      await type(input, "SONN");
+      await press(input, "Enter");
+      expect(replace).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ target: "josefa", connection: "anthropic", model: "sonnet" }),
+      );
+    });
+  });
+
+  describe("the Model default label", () => {
+    const leveled = (defaultEffort: string) => [
+      {
+        id: "first",
+        name: "First model",
+        effortSupport: "supported",
+        effortLevels: [
+          { name: "low", supported: true },
+          { name: "high", supported: true },
+        ],
+        defaultEffort,
+      },
+    ];
+    const undeclared = [
+      {
+        id: "opus",
+        name: "Claude Opus 5.5",
+        effortSupport: "supported",
+        effortLevels: [{ name: "high", supported: true }],
+      },
+    ];
+    const effortSelect = (scope: Element) =>
+      [...scope.querySelectorAll("select")].at(-1) as HTMLSelectElement;
+
+    it("names the declared level in the Effort select and the summary, following a refresh", async () => {
+      let level = "low";
+      const t = render(
+        [
+          defaultRow,
+          row("josefa", {
+            connection: "anthropic",
+            model: "opus",
+            modelName: "Claude Opus 5.5",
+            inherit: false,
+          }),
+        ],
+        {
+          list: ((input: ProviderModelPageInput) => {
+            const models = input.connection === "chatgpt" ? leveled(level) : undeclared;
+            return call({
+              connection: input.connection,
+              list_revision: input.list_revision,
+              models,
+              nextCursor: models.length,
+              hasMore: false,
+            });
+          }) as unknown as FoundationPort["listProviderModels"],
+        },
+      );
+      await t.mount();
+      const defaults = t.container.querySelector(".agent-settings > .agent-choice")!;
+      expect(effortSelect(defaults).options[0]?.text).toBe("Model default (low)");
+      // An agent using the default model shows the default model's level.
+      const virgilio = t.agent("virgilio");
+      expect(virgilio.summary()).toBe("Default · ChatGPT · First model · Model default (low)");
+      expect(effortSelect(virgilio.element).options[0]?.text).toBe("Model default (low)");
+      // A model that declares no default keeps "Model default", which the summary omits.
+      const josefa = t.agent("josefa");
+      expect(josefa.summary()).toBe("Anthropic · API key · Claude Opus 5.5");
+      expect(effortSelect(josefa.element).options[0]?.text).toBe("Model default");
+      level = "high";
+      await t.relist("chatgpt");
+      expect(effortSelect(defaults).options[0]?.text).toBe("Model default (high)");
+      expect(virgilio.summary()).toBe("Default · ChatGPT · First model · Model default (high)");
+    });
+
+    it("names the default's explicit effort for an agent with no stored row", async () => {
+      const t = render([{ ...defaultRow, effort: "high" }], {
+        list: ((input: ProviderModelPageInput) =>
+          call({
+            connection: input.connection,
+            list_revision: input.list_revision,
+            models: input.connection === "chatgpt" ? leveled("low") : undeclared,
+            nextCursor: 1,
+            hasMore: false,
+          })) as unknown as FoundationPort["listProviderModels"],
+      });
+      await t.mount();
+      const virgilio = t.agent("virgilio");
+      expect(virgilio.summary()).toBe("Default · ChatGPT · First model · high");
+      expect(effortSelect(virgilio.element).value).toBe("high");
+    });
+
+    it("names the level in the save notices of an effort change", async () => {
+      const t = render([defaultRow, row("virgilio", { effort: null })], {
+        list: ((input: ProviderModelPageInput) =>
+          call({
+            connection: input.connection,
+            list_revision: input.list_revision,
+            models: input.connection === "chatgpt" ? leveled("low") : undeclared,
+            nextCursor: 1,
+            hasMore: false,
+          })) as unknown as FoundationPort["listProviderModels"],
+      });
+      await t.mount();
+      const virgilio = t.agent("virgilio");
+      await act(async () => {
+        virgilio.button.click();
+      });
+      const effort = effortSelect(virgilio.element);
+      await act(async () => {
+        effort.value = "high";
+        effort.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(virgilio.element.querySelector('[role="alert"]')?.textContent).toBe(
+        "Effort for Virgilio could not be saved. The previous value, Model default (low), is retained.",
+      );
+      await t.update([defaultRow, row("virgilio", { revision: 2, effort: "high" })], "virgilio");
+      await t.update([defaultRow, row("virgilio", { revision: 3, effort: null })], "virgilio");
+      expect(virgilio.element.textContent).toContain(
+        "Another window changed Effort for Virgilio to Model default (low).",
+      );
+    });
   });
 });

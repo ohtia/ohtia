@@ -584,7 +584,9 @@ describe("compact Settings dialog", () => {
     expect(row.textContent).toContain("Refresh Anthropic model list");
     const agents = container.querySelector('[id$="-agents-controls"]')!;
     expect(agents.textContent).not.toContain("model list");
-    expect([...agents.querySelectorAll("select")][1]?.value).toBe("first");
+    expect(
+      agents.querySelector<HTMLInputElement>('input[role="combobox"]')?.dataset.modelValue,
+    ).toBe("first");
     expect(replaceAgentPreference).not.toHaveBeenCalled();
     const reads = vi.mocked(listAgentPreferences).mock.calls.length;
     await act(async () =>
@@ -657,7 +659,9 @@ describe("compact Settings dialog", () => {
     expect(container.querySelector('[id$="-entryText-controls"] input')).toBeTruthy();
     await openPage("AI services");
     const group = container.querySelector(".connection-row .agent-choice")!;
-    expect(group.querySelector("select")?.value).toBe(model.id);
+    expect(
+      group.querySelector<HTMLInputElement>('input[role="combobox"]')?.dataset.modelValue,
+    ).toBe(model.id);
     const submit = group.querySelector("button")!;
     await act(async () => {
       submit.focus();

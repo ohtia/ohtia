@@ -396,6 +396,15 @@
       "human_linguistic_review": null
     },
     {
+      "scope": "Model search and default effort texts for issue #450: agents.modelDefaultLevel and agents.noModelMatches, in every supported locale",
+      "producer": {
+        "agent": "claude-code",
+        "effective_model": "claude-opus-5-5"
+      },
+      "effective_model_evidence": "The implementing Claude Code session's system context states the exact model ID claude-opus-5-5.",
+      "human_linguistic_review": null
+    },
+    {
       "scope": "manuscript.pasteRefused message for STORY-004-026",
       "producer": {
         "agent": "codex",
