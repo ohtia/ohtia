@@ -3114,6 +3114,18 @@ SOFTWARE.
       .native-list li[aria-selected="true"] {
         font-weight: 600;
       }
+      .native-list .option-id {
+        display: block;
+        font-size: 12px;
+        line-height: 18px;
+        font-weight: 400;
+        color: var(--content-secondary);
+      }
+      .combobox-empty {
+        font-size: 14px;
+        line-height: 21px;
+        color: var(--content-secondary);
+      }
 
       /* ActivityBadge options (SPEC-003-036): A corner pill, B inline chip, C bare marks. */
       .ab-host {
@@ -13218,7 +13230,8 @@ rates.groupby("heat_band")["absence_rate"].mean()</code></pre>
         <p class="specimen-note">
           SPEC-003-040. The Agents page is open with Josefa's row opened by Change. Virgilio
           inherits the default model; Josefa uses her own model on the Anthropic key. ChatGPT
-          reports no effort levels, so its Effort controls are disabled with their reason.
+          reports no effort levels, so its Effort controls are disabled with their reason. Each
+          Model field is a combobox that filters the service's models as the researcher types.
         </p>
         <div class="frame" style="width: 1280px; height: 1240px">
           <div data-use="settings-backdrop"></div>
@@ -13272,9 +13285,14 @@ rates.groupby("heat_band")["absence_rate"].mean()</code></pre>
                     </div>
                     <div class="field">
                       <label class="field-label" for="ag-d-m">Model</label
-                      ><select class="select" id="ag-d-m">
-                        <option>GPT-6.1 Sol</option>
-                      </select>
+                      ><input
+                        class="text-input"
+                        id="ag-d-m"
+                        role="combobox"
+                        aria-expanded="false"
+                        aria-autocomplete="list"
+                        value="GPT-6.1 Sol"
+                      />
                     </div>
                     <div class="field">
                       <label class="field-label" for="ag-d-e">Effort</label
@@ -13328,9 +13346,14 @@ rates.groupby("heat_band")["absence_rate"].mean()</code></pre>
                       </div>
                       <div class="field">
                         <label class="field-label" for="ag-j-m">Model</label
-                        ><select class="select" id="ag-j-m">
-                          <option>Claude Opus 5.5</option>
-                        </select>
+                        ><input
+                          class="text-input"
+                          id="ag-j-m"
+                          role="combobox"
+                          aria-expanded="false"
+                          aria-autocomplete="list"
+                          value="Claude Opus 5.5"
+                        />
                       </div>
                       <div class="field">
                         <label class="field-label" for="ag-j-e">Effort</label
@@ -13353,8 +13376,8 @@ rates.groupby("heat_band")["absence_rate"].mean()</code></pre>
           <span data-frame-height></span>
         </h2>
         <p class="specimen-note">
-          SPEC-003-040, with the OpenAI catalog lines of SPEC-003-042. Open native selects are drawn
-          as lists below their control.
+          SPEC-003-040, with the OpenAI catalog lines of SPEC-003-042. Open native selects and open
+          Model comboboxes are drawn as lists below their control.
         </p>
         <div class="frame" style="width: 800px; height: 900px; background: var(--surface-page)">
           <div class="sheet">
@@ -13397,9 +13420,14 @@ rates.groupby("heat_band")["absence_rate"].mean()</code></pre>
                   </div>
                   <p class="agent-summary">Choose a model</p>
                   <div class="field">
-                    <select class="select" aria-label="Model">
-                      <option>Choose a model</option>
-                    </select>
+                    <input
+                      class="text-input"
+                      aria-label="Model"
+                      role="combobox"
+                      aria-expanded="false"
+                      aria-autocomplete="list"
+                      placeholder="Choose a model"
+                    />
                   </div>
                 </div>
               </div>
@@ -13422,9 +13450,14 @@ rates.groupby("heat_band")["absence_rate"].mean()</code></pre>
                   </div>
                   <p class="agent-summary">Anthropic · API key · Claude Opus 5.5</p>
                   <div class="field">
-                    <select class="select" aria-label="Model">
-                      <option>Claude Opus 5.5</option>
-                    </select>
+                    <input
+                      class="text-input"
+                      aria-label="Model"
+                      role="combobox"
+                      aria-expanded="false"
+                      aria-autocomplete="list"
+                      value="Claude Opus 5.5"
+                    />
                   </div>
                   <div class="notice notice-attention" role="status">
                     <svg class="icon icon-16" data-i="triangle-alert"></svg>
@@ -13454,19 +13487,69 @@ rates.groupby("heat_band")["absence_rate"].mean()</code></pre>
               </div>
               <div class="cell">
                 <p class="state-name">
-                  <b>Model for Virgilio</b> · the default first, then the service's models in its
-                  order
+                  <b>Model for Virgilio</b> · a combobox: the default first, then the service's
+                  models in its order, each with its identifier below its name; arrow keys move,
+                  Enter chooses and saves, Escape restores the confirmed model
                 </p>
                 <div class="field">
-                  <select class="select" aria-label="Model">
-                    <option>Default · ChatGPT · GPT-6.1 Sol</option>
-                  </select>
-                  <ul class="native-list" role="listbox" aria-label="Model">
-                    <li role="option" aria-selected="true">Default · ChatGPT · GPT-6.1 Sol</li>
-                    <li role="option" class="is-active">GPT-6.1 Sol</li>
-                    <li role="option">GPT-6.1 Terra</li>
-                    <li role="option">GPT-6 Luna</li>
+                  <input
+                    class="text-input focus-ring"
+                    aria-label="Model"
+                    role="combobox"
+                    aria-expanded="true"
+                    aria-autocomplete="list"
+                    aria-controls="ag-ml"
+                    aria-activedescendant="ag-ml-1"
+                    value="Default · ChatGPT · GPT-6.1 Sol"
+                  />
+                  <ul class="native-list" id="ag-ml" role="listbox" aria-label="Model">
+                    <li role="option" id="ag-ml-0">Default · ChatGPT · GPT-6.1 Sol</li>
+                    <li role="option" id="ag-ml-1" aria-selected="true" class="is-active">
+                      GPT-6.1 Sol<span class="option-id">gpt-6.1-sol</span>
+                    </li>
+                    <li role="option">GPT-6.1 Terra<span class="option-id">gpt-6.1-terra</span></li>
+                    <li role="option">GPT-6 Luna<span class="option-id">gpt-6-luna</span></li>
                   </ul>
+                </div>
+              </div>
+              <div class="cell">
+                <p class="state-name">
+                  <b>Model search</b> · typing filters by name and identifier, ignoring case and
+                  accents; the default option stays first and is never filtered out
+                </p>
+                <div class="field">
+                  <input
+                    class="text-input focus-ring"
+                    aria-label="Model"
+                    role="combobox"
+                    aria-expanded="true"
+                    aria-autocomplete="list"
+                    aria-controls="ag-ms"
+                    aria-activedescendant="ag-ms-1"
+                    value="terra"
+                  />
+                  <ul class="native-list" id="ag-ms" role="listbox" aria-label="Model">
+                    <li role="option" id="ag-ms-0">Default · ChatGPT · GPT-6.1 Sol</li>
+                    <li role="option" id="ag-ms-1" aria-selected="true" class="is-active">
+                      GPT-6.1 Terra<span class="option-id">gpt-6.1-terra</span>
+                    </li>
+                  </ul>
+                </div>
+              </div>
+              <div class="cell">
+                <p class="state-name">
+                  <b>No match</b> · Default model's combobox; the text is announced as a status
+                </p>
+                <div class="field">
+                  <input
+                    class="text-input focus-ring"
+                    aria-label="Model"
+                    role="combobox"
+                    aria-expanded="true"
+                    aria-autocomplete="list"
+                    value="zeta"
+                  />
+                  <p class="combobox-empty" role="status">No models match “zeta”.</p>
                 </div>
               </div>
               <div class="cell">
@@ -13507,9 +13590,13 @@ rates.groupby("heat_band")["absence_rate"].mean()</code></pre>
                       </div>
                       <div class="field">
                         <label class="field-label">Model</label
-                        ><select class="select focus-ring">
-                          <option>Choose a model</option>
-                        </select>
+                        ><input
+                          class="text-input focus-ring"
+                          role="combobox"
+                          aria-expanded="false"
+                          aria-autocomplete="list"
+                          placeholder="Choose a model"
+                        />
                       </div>
                       <div class="field">
                         <label class="field-label">Effort</label
@@ -13520,6 +13607,21 @@ rates.groupby("heat_band")["absence_rate"].mean()</code></pre>
                       </div>
                     </div>
                   </section>
+                </div>
+              </div>
+              <div class="cell">
+                <p class="state-name">
+                  <b>Declared default level</b> · "Model default ({level})" in the Effort select and
+                  the summary when the model declares it
+                </p>
+                <p class="agent-summary">
+                  Default · ChatGPT · GPT-6.1 Sol · Model default (medium)
+                </p>
+                <div class="field">
+                  <label class="field-label">Effort</label
+                  ><select class="select">
+                    <option>Model default (medium)</option>
+                  </select>
                 </div>
               </div>
               <div class="cell">
@@ -13629,8 +13731,9 @@ rates.groupby("heat_band")["absence_rate"].mean()</code></pre>
                   <b>First connection</b> · no default yet; inline in the AI services group of the
                   service just connected, below its state line and above its buttons, which stay
                   available (one dialog at a time); only while connected with a model in its list;
-                  the list's first model preselected; focus on Model; no dismiss button: the row
-                  keeps the question until a default model is saved
+                  the list's first model preselected; focus on Model, a combobox where choosing only
+                  selects; no dismiss button: the row keeps the question until a default model is
+                  saved
                 </p>
                 <div class="settings-cell">
                   <section class="group">
@@ -13642,9 +13745,14 @@ rates.groupby("heat_band")["absence_rate"].mean()</code></pre>
                       </p>
                       <div class="field">
                         <label class="field-label" for="fc-model">Model</label
-                        ><select class="select focus-ring" id="fc-model">
-                          <option>GPT-6.1 Sol</option>
-                        </select>
+                        ><input
+                          class="text-input focus-ring"
+                          id="fc-model"
+                          role="combobox"
+                          aria-expanded="false"
+                          aria-autocomplete="list"
+                          value="GPT-6.1 Sol"
+                        />
                       </div>
                       <div class="conn-actions">
                         <button class="button button-primary">Save default model</button>

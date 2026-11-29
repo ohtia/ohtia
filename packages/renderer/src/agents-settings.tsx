@@ -19,8 +19,20 @@ import {
   type ReplaceAgentPreference,
 } from "@ohtia/contracts";
 import { LucideGlyph as Icon } from "./iconography.js";
+import { ModelCombobox, type ModelChoice } from "./model-combobox.js";
 
 type Service = ProviderDeclaration["connection"];
+/** The Effort select's "Model default", naming the level when the model declares one. */
+const modelDefault = (locale: InterfaceLocale, model: ProviderModel | undefined) =>
+  model?.defaultEffort
+    ? message(locale, "agents.modelDefaultLevel", { level: model.defaultEffort })
+    : message(locale, "agents.modelDefault");
+/** A model as a combobox option: its name, with its identifier as the secondary line. */
+const modelChoice = (model: ProviderModel): ModelChoice => ({
+  value: model.id,
+  name: model.name,
+  detail: model.id,
+});
 export type AgentSettingsObserver = (
   listener: (target?: AgentPreferenceTarget, revision?: number) => void,
 ) => () => void;
@@ -426,7 +438,7 @@ export function FirstModelChoice({
   readonly showConnected: boolean;
 }) {
   const title = useId();
-  const control = useRef<HTMLSelectElement>(null);
+  const control = useRef<HTMLInputElement>(null);
   const focus = useRef(false);
   const [selected, choose] = useState<string>();
   const saved = preference(settings.data, "default");
@@ -499,28 +511,24 @@ export function FirstModelChoice({
   return recoverFocus(
     <div className="agent-choice" role="group" aria-labelledby={title}>
       <h4 id={title}>{message(locale, "agents.firstQuestion")}</h4>
-      <label>
-        {message(locale, "agents.model")}
-        <select
-          ref={control}
-          aria-describedby={openaiCatalog ? title + "-catalog" : undefined}
-          title={model.name}
-          value={model.id}
-          aria-disabled={locked || undefined}
-          onChange={(event) => {
-            if (!locked) choose(event.target.value);
-          }}
-        >
-          {models?.map((entry) => (
-            <option key={entry.id} value={entry.id}>
-              {entry.name}
-            </option>
-          ))}
-        </select>
-        <small className="agent-model-name" aria-hidden="true">
-          {model.name}
-        </small>
-      </label>
+      <ModelCombobox
+        id={title + "-model"}
+        inputRef={control}
+        label={message(locale, "agents.model")}
+        locale={locale}
+        models={models?.map(modelChoice) ?? []}
+        value={model.id}
+        text={model.name}
+        placeholder={message(locale, "agents.chooseModel")}
+        locked={locked}
+        describedBy={openaiCatalog ? title + "-catalog" : undefined}
+        onChoose={choose}
+        after={
+          <small className="agent-model-name" aria-hidden="true">
+            {model.name}
+          </small>
+        }
+      />
       {openaiCatalog && (
         <div id={title + "-catalog"}>
           <p>{message(locale, "agents.catalogUnlisted")}</p>
@@ -692,6 +700,18 @@ function PreferenceControls({
     currentModel === ":default"
       ? inheritLabel
       : (model?.name ?? (draft ? undefined : (saved?.modelName ?? undefined)));
+  // While a save stays uncertain, the Model field shows the confirmed choice with its notice.
+  const uncertain =
+    settings.saveState?.target === target && settings.saveState.phase === "uncertain";
+  const confirmedValue = draft !== undefined ? "" : inherits ? ":default" : (saved?.model ?? "");
+  const confirmedText =
+    draft !== undefined
+      ? ""
+      : inherits
+        ? inheritLabel
+        : (models?.find((entry) => entry.id === saved?.model)?.name ?? saved?.modelName ?? "");
+  // The Model field and its narrow-width name show the same text.
+  const fieldText = uncertain && pending ? confirmedText : (modelLabel ?? "");
   const effort =
     (pending ? pending.effort : row ? row.effort : inherits ? defaults?.effort : null) ?? "";
   const effortReason = choosing
@@ -738,7 +758,7 @@ function PreferenceControls({
       target === "default"
         ? (service?.displayName ?? connection) + " · " + (entry?.name ?? "")
         : field === "effort"
-          ? (nextEffort ?? message(locale, "agents.modelDefault"))
+          ? (nextEffort ?? modelDefault(locale, applicableModel))
           : changingService && service
             ? serviceLabel(service, snapshots[connection], locale)
             : inherit
@@ -749,7 +769,7 @@ function PreferenceControls({
       target === "default" && previousService && saved?.modelName
         ? previousService.displayName + " · " + saved.modelName
         : field === "effort"
-          ? effort || message(locale, "agents.modelDefault")
+          ? effort || modelDefault(locale, model)
           : changingService && previousService
             ? serviceLabel(previousService, snapshots[previousService.id], locale)
             : inherits
@@ -802,11 +822,19 @@ function PreferenceControls({
                 })
               : message(locale, "agents.useDefault")
             : externalModelName
-          : (external?.choice.effort ?? message(locale, "agents.modelDefault"));
+          : (external?.choice.effort ??
+            modelDefault(
+              locale,
+              external?.choice.connection === connection
+                ? models?.find((entry) => entry.id === external.choice.model)
+                : undefined,
+            ));
   const focusChoice = () => {
     const model = document.getElementById(id + "-model");
     const target = model?.matches(":disabled")
-      ? model.closest(".agent-choice")?.querySelector<HTMLElement>("select:not(:disabled)")
+      ? model
+          .closest(".agent-choice")
+          ?.querySelector<HTMLElement>("select:not(:disabled), input:not(:disabled)")
       : model;
     target?.focus();
   };
@@ -879,51 +907,39 @@ function PreferenceControls({
             ))}
         </select>
       </label>
-      <label>
-        {message(locale, "agents.model")}
-        <select
-          id={id + "-model"}
-          value={currentModel}
-          title={modelLabel}
-          aria-describedby={unavailable?.service ? id + "-unavailable" : undefined}
-          aria-disabled={disabled || undefined}
-          disabled={!models && target === "default"}
-          onChange={(event) => {
-            if (disabled) return;
-            const picked = event.target.value;
-            void setChoice(
-              models?.find((item) => item.id === picked),
-              picked === ":default",
-              effort || null,
-              "model",
-            );
-          }}
-        >
-          <option value="" disabled>
-            {message(locale, "agents.chooseModel")}
-          </option>
-          {target !== "default" && (draft === undefined || defaults?.connection === connection) && (
-            <option value=":default" disabled={defaultUnavailable}>
-              {inheritLabel}
-            </option>
-          )}
-          {currentModel && currentModel !== ":default" && !model && (
-            <option value={currentModel} disabled>
-              {saved?.modelName ?? currentModel}
-            </option>
-          )}
-          {models?.map((entry) => (
-            <option key={entry.id} value={entry.id}>
-              {entry.name}
-            </option>
-          ))}
-        </select>
-        {modelLabel && (
-          <small className="agent-model-name" aria-hidden="true">
-            {modelLabel}
-          </small>
-        )}
-      </label>
+      <ModelCombobox
+        id={id + "-model"}
+        label={message(locale, "agents.model")}
+        locale={locale}
+        pinned={
+          target !== "default" && (draft === undefined || defaults?.connection === connection)
+            ? [{ value: ":default", name: inheritLabel, disabled: defaultUnavailable }]
+            : []
+        }
+        models={models?.map(modelChoice) ?? []}
+        value={uncertain && pending ? confirmedValue : currentModel}
+        // A saved model that the list no longer offers keeps its last name and is not a match.
+        text={fieldText}
+        placeholder={message(locale, "agents.chooseModel")}
+        locked={disabled}
+        disabled={!models && target === "default"}
+        describedBy={unavailable?.service ? id + "-unavailable" : undefined}
+        onChoose={(picked) => {
+          void setChoice(
+            models?.find((item) => item.id === picked),
+            picked === ":default",
+            effort || null,
+            "model",
+          );
+        }}
+        after={
+          fieldText && (
+            <small className="agent-model-name" aria-hidden="true">
+              {fieldText}
+            </small>
+          )
+        }
+      />
       <label>
         {message(locale, "agents.effort")}
         <select
@@ -936,7 +952,7 @@ function PreferenceControls({
             void setChoice(model, inherits, event.target.value || null, "effort");
           }}
         >
-          <option value="">{message(locale, "agents.modelDefault")}</option>
+          <option value="">{modelDefault(locale, model)}</option>
           {effort &&
             !model?.effortLevels?.some((level) => level.supported && level.name === effort) && (
               <option value={effort} disabled>
@@ -1005,7 +1021,17 @@ function PreferenceControls({
       {...{ id, locale, settings, savedState, requested, usable, catalogFailed: catalog.failed }}
       target={target}
       externalNotice={externalNotice}
-      summary={agentSummary(settings.data, target, connections, snapshots, locale)}
+      summary={agentSummary(
+        settings.data,
+        target,
+        connections,
+        snapshots,
+        locale,
+        // The confirmed model's declared default, from its own connection's list.
+        connection === saved?.connection
+          ? models?.find((entry) => entry.id === saved.model)
+          : undefined,
+      )}
     >
       {choices}
     </AgentRow>
@@ -1019,11 +1045,19 @@ function agentSummary(
   connections: readonly Service[],
   snapshots: Readonly<Record<string, ConnectionSnapshot | undefined>>,
   locale: InterfaceLocale,
+  confirmedModel: ProviderModel | undefined,
 ): string {
   const row = preference(data, target);
   const defaults = preference(data, "default");
-  const effort = row?.effort ?? null;
-  const withEffort = (text: string) => (effort ? text + " · " + effort : text);
+  // An agent with no stored row takes the default's effort, as its Effort select and requests do.
+  const effort = (row ? row.effort : defaults?.effort) ?? null;
+  // "Model default" is named only with the level the model declares.
+  const withEffort = (text: string) =>
+    effort
+      ? text + " · " + effort
+      : confirmedModel?.defaultEffort
+        ? text + " · " + modelDefault(locale, confirmedModel)
+        : text;
   if (!row || row.inherit) {
     if (!defaults?.model) return message(locale, "agents.chooseModel");
     const service = connections.find((item) => item.id === defaults.connection);

@@ -722,14 +722,79 @@
   gap: var(--space-2);
 }
 
-.agent-model-name {
+/* Above `.settings-content small`, which would otherwise show the name at every width. */
+.settings-content .agent-model-name {
   display: none;
   overflow-wrap: anywhere;
 }
 
 @media (max-width: 360px) {
-  .agent-model-name {
+  .settings-content .agent-model-name {
     display: block;
+  }
+}
+
+/* The Model combobox: its list opens in flow below the field, so the dialog never clips it. */
+.model-combobox {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: var(--space-0);
+}
+.model-combobox input {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: var(--space-0);
+  min-block-size: calc(var(--space-8) + var(--space-1));
+  padding-inline: var(--space-3);
+  border: var(--border-width-default) solid var(--border-control);
+  border-radius: var(--radius-medium);
+  color: var(--content-primary);
+  background-color: var(--surface-panel);
+  font: inherit;
+  text-overflow: ellipsis;
+}
+.model-combobox input[aria-disabled="true"],
+.model-combobox input:disabled {
+  color: var(--content-secondary);
+}
+.model-combobox-list {
+  display: grid;
+  max-block-size: 16rem;
+  overflow-y: auto;
+  padding: var(--space-1);
+  border: var(--border-width-default) solid var(--border-subtle);
+  border-radius: var(--radius-medium);
+  color: var(--content-primary);
+  background: var(--surface-panel);
+}
+.model-combobox-option {
+  display: grid;
+  min-inline-size: var(--space-0);
+  padding: var(--space-2);
+  border-radius: var(--radius-small);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.model-combobox-option small {
+  color: var(--content-secondary);
+  font-size: var(--type-ui-body-small-size);
+}
+.model-combobox-option[aria-selected="true"] {
+  color: var(--content-primary);
+  background: var(--surface-emphasis);
+  border-inline-start: var(--focus-width) solid var(--border-strong);
+}
+.model-combobox-option[aria-disabled="true"] {
+  color: var(--content-secondary);
+  cursor: default;
+}
+.model-combobox-empty {
+  color: var(--content-secondary);
+  overflow-wrap: anywhere;
+}
+@media (forced-colors: active) {
+  .model-combobox-option[aria-selected="true"] {
+    border-inline-start-color: Highlight;
   }
 }
 
