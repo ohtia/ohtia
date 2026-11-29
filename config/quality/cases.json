@@ -656,6 +656,7 @@
     "tests/connections-panel.test.ts::agent rows in Settings › Agents > the Model combobox > filters by name and identifier, ignoring case and accents, in the service's order::case-0",
     "tests/connections-panel.test.ts::agent rows in Settings › Agents > the Model combobox > offers every model of a list of 1,500 in order and finds one by typing::case-0",
     "tests/connections-panel.test.ts::agent rows in Settings › Agents > the Model combobox > recomputes the matches when the list changes while the researcher types::case-0",
+    "tests/connections-panel.test.ts::agent rows in Settings › Agents > the Model combobox > renders no list while nothing matches and shows it again for a match::case-0",
     "tests/connections-panel.test.ts::agent rows in Settings › Agents > the Model combobox > shows the confirmed model again after a conflicting save::case-0",
     "tests/connections-panel.test.ts::agent rows in Settings › Agents > the Model combobox > shows the confirmed model again after a rejected save::case-0",
     "tests/connections-panel.test.ts::agent rows in Settings › Agents > the Model combobox > shows the confirmed model again after a uncertain save::case-0",

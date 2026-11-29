@@ -2483,6 +2483,52 @@ describe("agent rows in Settings › Agents", () => {
       }
     });
 
+    it("renders no list while nothing matches and shows it again for a match", async () => {
+      const t = render([defaultRow], { list: list(() => ({ chatgpt, anthropic })) });
+      await t.mount();
+      const scope = defaults(t.container);
+      const input = await openModels(scope);
+      const collapsed = () => {
+        expect(scope.querySelector('[role="listbox"]')).toBeNull();
+        expect(input.getAttribute("aria-expanded")).toBe("false");
+        expect(input.getAttribute("aria-controls")).toBeNull();
+        expect(input.getAttribute("aria-activedescendant")).toBeNull();
+      };
+      await type(input, "zzz");
+      collapsed();
+      expect(input.value).toBe("zzz");
+      expect(scope.querySelector(".model-combobox-empty")?.textContent).toBe(
+        "No models match “zzz”.",
+      );
+      // ArrowDown has nothing to open or move through.
+      await press(input, "ArrowDown");
+      collapsed();
+      // A matching query shows the list again.
+      await type(input, "sol");
+      expect(input.getAttribute("aria-expanded")).toBe("true");
+      expect(modelList(input)).toBe(scope.querySelector('[role="listbox"]'));
+      expect(listedModels(input)).toEqual(["Sol"]);
+      expect(scope.querySelector(".model-combobox-empty")).toBeNull();
+      // Escape from the empty state restores the confirmed text.
+      await type(input, "zzz");
+      collapsed();
+      await press(input, "Escape");
+      expect(input.value).toBe("First model");
+      expect(input.getAttribute("aria-expanded")).toBe("false");
+      expect(scope.querySelector(".model-combobox-empty")).toBeNull();
+      await type(input, "s");
+      expect(input.getAttribute("aria-expanded")).toBe("true");
+      // An agent's list keeps its pinned default option when no model matches.
+      const virgilio = t.agent("virgilio").element;
+      await act(async () => {
+        t.agent("virgilio").button.click();
+      });
+      const agentInput = await openModels(virgilio);
+      await type(agentInput, "zzz");
+      expect(agentInput.getAttribute("aria-expanded")).toBe("true");
+      expect(listedModels(agentInput)).toEqual(["Default · ChatGPT · First model"]);
+    });
+
     it("works with the keyboard alone, saving at once and keeping focus in the field", async () => {
       let t!: ReturnType<typeof render>;
       const replace = vi.fn((_operation: string, choice: ReplaceAgentPreference) => {
