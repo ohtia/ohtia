@@ -723,6 +723,12 @@
       "minimum": 7
     },
     {
+      "selector": ".palette-description",
+      "foreground": "content.secondary",
+      "backgrounds": ["surface.page", "surface.emphasis"],
+      "minimum": 7
+    },
+    {
       "selector": ".palette-reason",
       "foreground": "content.secondary",
       "backgrounds": ["surface.page", "surface.emphasis"],

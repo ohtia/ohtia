@@ -177,6 +177,8 @@ export function presentationReason(
     state.modal &&
     [
       "project.new",
+      "project.open",
+      "project.close",
       "conversation.new",
       "about.open",
       "update.check",

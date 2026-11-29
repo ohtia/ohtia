@@ -1738,6 +1738,66 @@ it("guards the real composer across a failed send and A to B to A", async () => 
   expect(await evaluate()).toMatchObject({ status: "safe_to_detach" });
 });
 
+it("closes the project only in this window, explains a message in flight and keeps unsent input", async () => {
+  const t = raceFixture();
+  const failedAppend = deferred<Outcome<{ resultId: string }>>();
+  Object.assign(t.port, {
+    appendMessage: vi.fn(() => ({ result: failedAppend.promise, cancel() {} })),
+  });
+  await mount(t);
+  const selector = () => container.querySelector<HTMLButtonElement>(".project-selector-button")!;
+  const textarea = () => container.querySelector("textarea");
+  expect(selector().textContent).toContain("Project 1");
+  expect(t.entry("project.close")?.reason).toBeUndefined();
+  expect(t.entry("project.open")?.reason).toBeUndefined();
+  const draft = "Retained across close";
+  await act(async () => {
+    const value = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    value.call(textarea()!, draft);
+    textarea()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click(`.workspace-chat button[aria-label="${message("en-US", "composer.send")}"]`);
+
+  await t.intent("project.close");
+  const blocked = container.querySelector<HTMLDialogElement>(".project-close-blocked[open]")!;
+  expect(blocked.getAttribute("role")).toBe("alertdialog");
+  expect(blocked.textContent).toContain(message("en-US", "project.closeBlocked.title"));
+  expect(blocked.textContent).toContain(message("en-US", "project.closeBlocked.body"));
+  const back = [...blocked.querySelectorAll("button")].find(
+    (button) => button.textContent === message("en-US", "project.closeBlocked.back"),
+  )!;
+  expect(document.activeElement).toBe(back);
+  await act(async () => back.click());
+  expect(container.querySelector(".project-close-blocked[open]")).toBeNull();
+  expect(selector().textContent).toContain("Project 1");
+
+  await act(async () => failedAppend.resolve(failure("storage_failed")));
+  expect(textarea()?.value).toBe(draft);
+  await t.intent("project.close");
+  expect(container.querySelector(".project-close-blocked[open]")).toBeNull();
+  expect(selector().textContent).toContain(message("en-US", "workspace.noProject"));
+  expect(t.entry("project.close")?.reason).toBe("no_project");
+  await act(async () => vi.advanceTimersByTimeAsync(20));
+  expect(document.activeElement).toBe(selector());
+
+  await t.intent("project.open");
+  await act(async () => vi.advanceTimersByTimeAsync(20));
+  expect(selector().getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(selector());
+  await act(async () => {
+    (document.querySelectorAll("[role=option]")[0] as HTMLElement).click();
+  });
+  expect(selector().textContent).toContain("Project 1");
+  expect(textarea()?.value).toBe(draft);
+
+  await t.intent("palette.open");
+  const option = container.querySelector('[role="option"][id$="project.close"]')!;
+  const described = (option.getAttribute("aria-describedby") ?? "")
+    .split(" ")
+    .map((id) => document.getElementById(id)?.textContent);
+  expect(described).toEqual([message("en-US", "command.project.close.description")]);
+});
+
 it("opens history in the chat panel, restores its draft, and reveals a lazy conversation from the registry", async () => {
   const t = raceFixture();
   const projectId = t.ids[0]!;

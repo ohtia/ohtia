@@ -94,14 +94,16 @@ export class ComposerController {
       agent: ReplyAgent,
     ) => void,
   ) {}
+  /** Whether a message of this project is still being sent from this window. */
+  sending(projectId: string): boolean {
+    for (const [key, draft] of this.drafts)
+      if (key.startsWith(`${projectId}/`) && draft.state.saving) return true;
+    return false;
+  }
   /** A detach retains window-owned drafts and never sends unsent text. */
   beforeProjectDetach: PendingWorkGuard = ({ projectId }) => {
     const ownsScope = () => !this.disposed && this.scope.projectId === projectId;
-    const hasPendingSend = () => {
-      for (const [key, draft] of this.drafts)
-        if (key.startsWith(`${projectId}/`) && draft.state.saving) return true;
-      return false;
-    };
+    const hasPendingSend = () => this.sending(projectId);
     if (!ownsScope()) return { status: "keep_open" };
     if (hasPendingSend()) return { status: "pending_confirmation" };
     return { status: "safe_to_detach", isCurrent: () => ownsScope() && !hasPendingSend() };

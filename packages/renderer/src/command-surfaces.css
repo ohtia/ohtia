@@ -305,6 +305,11 @@
   color: var(--content-secondary);
   font-size: var(--type-ui-body-small-size);
 }
+.palette-description {
+  grid-column: 1 / -1;
+  color: var(--content-secondary);
+  font-size: var(--type-ui-body-small-size);
+}
 .command-keys {
   display: flex;
   flex-wrap: wrap;

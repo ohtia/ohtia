@@ -67,6 +67,7 @@ export function SettingsSurfaces({
   manuscriptVisible = false,
   research,
   projects,
+  closeProject,
   newProject,
   update,
   recovery,
@@ -86,6 +87,8 @@ export function SettingsSurfaces({
   readonly manuscriptVisible?: boolean;
   readonly research?: ConversationController;
   readonly projects?: ProjectController;
+  /** Runs the window-only close and presents its refusal; defaults to the controller alone. */
+  readonly closeProject?: () => void;
   readonly newProject?: NewProjectController;
   readonly returnFocusRef?: ComponentProps<typeof CommandSurfaces>["returnFocusRef"];
   readonly port: FoundationPort;
@@ -146,6 +149,8 @@ export function SettingsSurfaces({
   const [sharedWorkspace, setSharedWorkspace] = useState<WorkspaceController>();
   const previousWorkspace = useRef<WorkspaceController | undefined>(undefined);
   const storageAvailable = useRef(available);
+  const closeProjectRef = useRef(closeProject);
+  closeProjectRef.current = closeProject;
   storageAvailable.current = available;
   const commandRegistry = useRef<CommandController | undefined>(undefined);
   const onWorkspaceChange = useCallback(
@@ -302,6 +307,30 @@ export function SettingsSurfaces({
               return unavailable ? { reason: unavailable } : {};
             },
             run: () => projects.beginRename(),
+          }),
+          registry.register("project.open", {
+            state: () => {
+              const unavailable =
+                reason("project.open") ?? (!storageAvailable.current ? "busy" : undefined);
+              return unavailable ? { reason: unavailable } : {};
+            },
+            run: () => {
+              projects.requestSelector(true);
+              return true;
+            },
+          }),
+          registry.register("project.close", {
+            state: () => {
+              const unavailable =
+                reason("project.close") ??
+                (!storageAvailable.current ? "busy" : projects.closeReason());
+              return unavailable ? { reason: unavailable } : {};
+            },
+            run: () => {
+              if (closeProjectRef.current) closeProjectRef.current();
+              else void projects.close();
+              return true;
+            },
           }),
           projects.subscribe(() => {
             registry.changed();

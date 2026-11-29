@@ -8,7 +8,9 @@ export type CommandPlatform = "win32" | "linux" | "darwin";
 export type CommandGroup = "general" | "panels" | "appearance" | "edit";
 export const commandIds = [
   "project.new",
+  "project.open",
   "project.rename",
+  "project.close",
   "conversation.new",
   "settings.open",
   "palette.open",
@@ -75,6 +77,8 @@ export const commandReasons: readonly CommandReason[] = [
 export interface CommandDefinition {
   readonly id: CommandId;
   readonly label: SimpleMessageKey;
+  /** Clarifies a scope that the short label leaves implicit. */
+  readonly description?: SimpleMessageKey;
   readonly group: CommandGroup;
   readonly shortcuts: Readonly<Record<CommandPlatform, readonly string[]>>;
 }
@@ -85,6 +89,7 @@ const primary = (key: string) => ({
 });
 const bindings: Partial<Record<CommandId, CommandDefinition["shortcuts"]>> = {
   "project.new": primary("N"),
+  "project.open": primary("O"),
   "conversation.new": primary("Shift+O"),
   "settings.open": primary(","),
   "palette.open": primary("Shift+P"),
@@ -115,6 +120,7 @@ const bindings: Partial<Record<CommandId, CommandDefinition["shortcuts"]>> = {
 export const commandDefinitions: readonly CommandDefinition[] = commandIds.map((id) => ({
   id,
   label: `command.${id}` as const,
+  ...(id === "project.close" ? { description: "command.project.close.description" as const } : {}),
   group: id.startsWith("edit.")
     ? "edit"
     : id.startsWith("panels.") || id === "document.focus" || id === "layout.reset"

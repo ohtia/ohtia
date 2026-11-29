@@ -154,7 +154,9 @@ async function verifyNativeInventory(application, locale, platform) {
       : []),
     group("file", [
       "project.new",
+      "project.open",
       "project.rename",
+      "project.close",
       "conversation.new",
       "window.new",
       ...(!mac ? ["settings.open"] : []),

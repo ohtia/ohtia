@@ -148,6 +148,8 @@ describe("named command registration and causal dispatch", () => {
     expect(await controller.invoke("zoom.decrease")).toEqual({ status: "failed" });
     for (const [id, state, reason] of [
       ["palette.open", { modal: true, composing: false, editable: true }, "modal_open"],
+      ["project.open", { modal: true, composing: false, editable: true }, "modal_open"],
+      ["project.close", { modal: true, composing: false, editable: true }, "modal_open"],
       ["help.open", { modal: false, composing: true, editable: true }, "composing"],
       ["edit.undo", { modal: false, composing: false, editable: false }, "no_edit_target"],
       ["edit.copy", { modal: true, composing: true, editable: true }, undefined],
@@ -489,9 +491,15 @@ describe("native menu and focused-window shortcut projection", () => {
       .find((item) => item.label === message("es-AR", "menu.file"));
     expect(
       (fileMenu?.submenu as Electron.MenuItemConstructorOptions[])
-        .slice(0, 3)
+        .slice(0, 5)
         .map((item) => item.id),
-    ).toEqual(["project.new", "project.rename", "conversation.new"]);
+    ).toEqual([
+      "project.new",
+      "project.open",
+      "project.rename",
+      "project.close",
+      "conversation.new",
+    ]);
     expect(items.find((item) => item.id === "help.open")!.label).toBe("Ayuda de Ohtia");
     expect(items.find((item) => item.id === "settings.open")!.enabled).toBe(false);
     expect(items.find((item) => item.id === "edit.copy")!.role).toBe("copy");

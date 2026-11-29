@@ -362,6 +362,74 @@ try {
   await expect(noteBody(page)).toHaveValue("First window text.");
   await expect(note(page)).toContainText(text("privateNote.savedRevision", { number: "3" }));
   record("private-note-no-corpus-two-window-conflict-reflow-restart-and-project-scope");
+
+  // Close project detaches one window through the real pending-work guards and native menu;
+  // Open project shows the selector list, and startup still restores the last opened project.
+  const selector = (window) => window.locator(".project-selector-button");
+  const composer = (window) => window.locator(".workspace-chat textarea");
+  const leaveNotes = (window) =>
+    window.locator("dialog[open]", { hasText: text("privateNote.leaveTitle") });
+  async function menuCommand(window, id) {
+    const native = await app.browserWindow(window);
+    const windowId = await native.evaluate((target) => {
+      target.focus();
+      return target.id;
+    });
+    await native.dispose();
+    await expect
+      .poll(() =>
+        app.evaluate(
+          ({ Menu }, command) => Menu.getApplicationMenu()?.getMenuItemById(command)?.enabled,
+          id,
+        ),
+      )
+      .toBe(true);
+    await app.evaluate(
+      ({ Menu, BrowserWindow }, [command, target]) => {
+        const owner = BrowserWindow.fromId(target);
+        Menu.getApplicationMenu().getMenuItemById(command).click({}, owner, owner.webContents);
+      },
+      [id, windowId],
+    );
+  }
+  const openedCloseWindow = app.waitForEvent("window");
+  await page.evaluate(() => window.ohtia.bootstrap.newWindow());
+  const closeWindow = await openedCloseWindow;
+  // The other window opens another project, so the last-opened order has a competitor.
+  await selectProject(closeWindow, otherTitle);
+  await composer(page).fill("Unsent while closing");
+  await noteBody(page).fill("Pending close text");
+  await menuCommand(page, "project.close");
+  await expect(leaveNotes(page)).toBeVisible();
+  await button(leaveNotes(page), "privateNote.keepEditing").press("Enter");
+  await expect(leaveNotes(page)).toHaveCount(0);
+  await expect(selector(page).locator("bdi")).toHaveText(originalTitle);
+  await expect(noteBody(page)).toHaveValue("Pending close text");
+  await menuCommand(page, "project.close");
+  await button(leaveNotes(page), "privateNote.discardLeave").press("Enter");
+  await expect(selector(page)).toContainText(text("workspace.noProject"));
+  await expect(selector(page)).toBeFocused();
+  await expect(page.getByText(text("workspace.explorerEmpty"), { exact: true })).toBeVisible();
+  await expect(selector(closeWindow).locator("bdi")).toHaveText(otherTitle);
+  await menuCommand(page, "project.open");
+  await expect(selector(page)).toHaveAttribute("aria-expanded", "true");
+  await page
+    .getByRole("option")
+    .filter({ has: page.getByText(originalTitle, { exact: true }) })
+    .click();
+  await expect(selector(page).locator("bdi")).toHaveText(originalTitle);
+  await expect(composer(page)).toHaveValue("Unsent while closing");
+  // The other window records a fresher opening; closing the first window's project must not
+  // record anything, so startup restores the other window's project.
+  await selectProject(closeWindow, originalTitle);
+  await selectProject(closeWindow, otherTitle);
+  await menuCommand(page, "project.close");
+  await expect(selector(page)).toContainText(text("workspace.noProject"));
+  await app.close();
+  app = undefined;
+  page = await start();
+  await expect(selector(page).locator("bdi")).toHaveText(otherTitle);
+  record("close-project-window-scope-guards-open-selector-and-restart-restore");
 } catch (error) {
   // Keep the failing window's state with the evidence.
   for (const [index, window] of (app?.windows() ?? []).entries())
