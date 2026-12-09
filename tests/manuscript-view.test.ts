@@ -861,7 +861,7 @@ describe("manuscript editing and saving", () => {
     await seed(document, content());
     port.saveManuscript.mockImplementationOnce((operationId, input) => {
       commit(operationId, input);
-      return call(failure("save_uncertain"));
+      return call(failure("uncertain"));
     });
     await press("Save");
     expect(footerStatus().textContent).toBe(
@@ -898,14 +898,14 @@ describe("manuscript editing and saving", () => {
     await view(foundation);
     const document = edited("Retried sentence.");
     await seed(document, content());
-    port.saveManuscript.mockImplementationOnce(() => call(failure("timed_out")));
+    port.saveManuscript.mockImplementationOnce(() => call(failure("uncertain")));
     await press("Save");
     const request = drafts.get(draftId)!.request!;
     expect(footerStatus().textContent).toBe(
       "The save is unconfirmed. Check it before saving again.",
     );
 
-    port.readManuscriptReceipt.mockImplementationOnce(() => call(failure("service_unavailable")));
+    port.readManuscriptReceipt.mockImplementationOnce(() => call(failure("storage_failed")));
     await press("Try again");
     expect(port.saveManuscript).toHaveBeenCalledOnce();
     expect(drafts.get(draftId)?.request).toBe(request);
@@ -934,6 +934,70 @@ describe("manuscript editing and saving", () => {
       },
     ]);
     expect(drafts.pending).toBe(false);
+    expect(footerStatus().textContent).toBe("Manuscript saved.");
+  });
+
+  it("does not dispatch a save after the scope changes during preparation", async () => {
+    const { foundation, port, content } = manuscriptPort();
+    await view(foundation);
+    const base = content();
+    const document = edited("Pending sentence.");
+    await seed(document, base);
+    const hashing = deferred<ArrayBuffer>();
+    vi.stubGlobal("crypto", { randomUUID, subtle: { digest: () => hashing.promise } });
+    await act(async () => button("Save")!.click());
+    expect(drafts.canDiscard).toBe(false);
+    await view(foundation, { scope: undefined, canPresent: false });
+    await act(async () =>
+      hashing.resolve(
+        Uint8Array.from(createHash("sha256").update(serialized(document)).digest()).buffer,
+      ),
+    );
+    expect(port.saveManuscript).not.toHaveBeenCalled();
+    expect(drafts.canDiscard).toBe(true);
+    expect(drafts.get(draftId)).toEqual({ base, document });
+    expect(footerStatus().textContent).toBe("Could not save the manuscript.");
+  });
+
+  it("keeps the text recoverable after a definitive receipt refusal", async () => {
+    const { foundation, port, content } = manuscriptPort();
+    await view(foundation);
+    const base = content();
+    const document = edited("Pending sentence.");
+    await seed(document, base);
+    port.saveManuscript.mockImplementationOnce(() => call(failure("uncertain")));
+    await press("Save");
+    expect(drafts.canDiscard).toBe(false);
+    port.readManuscriptReceipt.mockImplementationOnce(() => call(failure("unauthorized")));
+    await press("Try again");
+    expect(port.saveManuscript).toHaveBeenCalledOnce();
+    expect(drafts.get(draftId)).toMatchObject({
+      base,
+      document,
+      request: { operationId: port.saveManuscript.mock.calls[0]?.[0], receiptRefused: true },
+    });
+    expect(footerStatus().textContent).toBe(
+      "The save is unconfirmed. Check it before saving again.",
+    );
+    expect(drafts.canDiscard).toBe(true);
+
+    // A fresh attempt can become uncertain again after the receipt service recovers.
+    const operationId = drafts.get(draftId)?.request?.operationId;
+    port.saveManuscript.mockImplementationOnce(() => call(failure("uncertain")));
+    await press("Try again");
+    expect(port.saveManuscript.mock.calls.map(([id]) => id)).toEqual([operationId, operationId]);
+    expect(drafts.get(draftId)?.request).toMatchObject({ operationId });
+    expect(drafts.get(draftId)?.request?.receiptRefused).toBeUndefined();
+    expect(drafts.canDiscard).toBe(false);
+    expect(footerStatus().textContent).toBe(
+      "The save is unconfirmed. Check it before saving again.",
+    );
+
+    port.readManuscriptReceipt.mockImplementationOnce(() => call(failure("operation_conflict")));
+    await press("Try again");
+    expect(drafts.get(draftId)).toEqual({ base, document });
+    await press("Save");
+    expect(port.saveManuscript.mock.calls[2]?.[0]).not.toBe(operationId);
     expect(footerStatus().textContent).toBe("Manuscript saved.");
   });
 
@@ -1017,7 +1081,7 @@ describe("manuscript editing across modes", () => {
     const { foundation, port, content } = manuscriptPort();
     await view(foundation);
     await seed(edited("Held sentence."), content());
-    port.saveManuscript.mockImplementationOnce(() => call(failure("outcome_unknown")));
+    port.saveManuscript.mockImplementationOnce(() => call(failure("uncertain")));
     await press("Save");
     const request = drafts.get(draftId)!.request!;
     await act(async () => root.render(null));
@@ -1229,10 +1293,17 @@ describe("manuscript drafts", () => {
     const stop = store.subscribe(listener);
     const { content } = manuscriptPort();
     const base = content();
-    expect([store.pending, store.count, store.canDiscard]).toEqual([false, 0, true]);
+    expect([store.pending, store.count(), store.canDiscard]).toEqual([false, 0, true]);
     store.set(draftId, { base, document: edited("One.") });
-    store.set(id(302), { base, document: edited("Two.") });
-    expect([store.pending, store.count, store.canDiscard]).toEqual([true, 2, true]);
+    const otherProjectId = id(250);
+    store.set(id(302), {
+      base: {
+        ...base,
+        revision: { ...base.revision, projectId: otherProjectId, draftId: id(302) },
+      },
+      document: edited("Two."),
+    });
+    expect([store.pending, store.count(), store.canDiscard]).toEqual([true, 2, true]);
     expect(store.get(id(302))?.document).toEqual(edited("Two."));
     expect(listener).toHaveBeenCalledTimes(2);
     const request = {
@@ -1249,16 +1320,21 @@ describe("manuscript drafts", () => {
     store.set(draftId, { base, document: edited("One."), request });
     expect(store.canDiscard).toBe(false);
     store.discard();
-    expect(store.count).toBe(2);
+    expect(store.count()).toBe(2);
     expect(listener).toHaveBeenCalledTimes(3);
-    store.set(draftId, undefined);
-    expect([store.count, store.canDiscard, store.get(draftId)]).toEqual([1, true, undefined]);
+    expect(store.count(projectId)).toBe(1);
+    expect(store.canDiscardFor(otherProjectId)).toBe(true);
+    store.discard(otherProjectId);
+    expect(store.get(id(302))).toBeUndefined();
+    expect(store.get(draftId)?.request).toBe(request);
+    expect([store.count(), store.canDiscard]).toEqual([1, false]);
+    store.set(draftId, { base, document: edited("One.") });
     store.discard();
-    expect([store.pending, store.count]).toEqual([false, 0]);
-    expect(listener).toHaveBeenCalledTimes(5);
+    expect([store.pending, store.count()]).toEqual([false, 0]);
+    expect(listener).toHaveBeenCalledTimes(6);
     stop();
     store.set(draftId, { base, document: edited("Three.") });
-    expect(listener).toHaveBeenCalledTimes(5);
+    expect(listener).toHaveBeenCalledTimes(6);
   });
 });
 

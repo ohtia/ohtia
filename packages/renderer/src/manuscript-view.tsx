@@ -10,6 +10,7 @@ import {
   type JSX,
 } from "react";
 import {
+  failure,
   message,
   utf8Size,
   type ManuscriptIntent,
@@ -244,6 +245,7 @@ interface SaveRequest {
   readonly operationId: string;
   readonly intent: SaveIntent;
   readonly text: string;
+  readonly receiptRefused?: true;
 }
 
 export interface ManuscriptWork {
@@ -256,6 +258,7 @@ export interface ManuscriptWork {
 export class ManuscriptDrafts {
   private readonly drafts = new Map<string, ManuscriptWork>();
   private readonly listeners = new Set<() => void>();
+  private readonly saving = new Set<string>();
 
   get(draftId: string) {
     return this.drafts.get(draftId);
@@ -265,17 +268,45 @@ export class ManuscriptDrafts {
     return this.drafts.size > 0;
   }
 
-  get count() {
-    return this.drafts.size;
+  private entries(projectId?: string) {
+    return [...this.drafts].filter(
+      ([, work]) => projectId === undefined || work.base.revision.projectId === projectId,
+    );
+  }
+
+  count(projectId?: string) {
+    return projectId === undefined ? this.drafts.size : this.entries(projectId).length;
   }
 
   get canDiscard() {
-    return [...this.drafts.values()].every((work) => !work.request);
+    return this.canDiscardFor();
   }
 
-  discard() {
-    if (!this.canDiscard) return;
-    this.drafts.clear();
+  canDiscardFor(projectId?: string) {
+    return this.entries(projectId).every(
+      ([id, work]) => (!work.request || work.request.receiptRefused) && !this.saving.has(id),
+    );
+  }
+
+  discard(projectId?: string) {
+    if (!this.canDiscardFor(projectId)) return;
+    for (const [id] of this.entries(projectId)) this.drafts.delete(id);
+    for (const listener of this.listeners) listener();
+  }
+
+  isSaving(draftId: string) {
+    return this.saving.has(draftId);
+  }
+
+  startSave(draftId: string) {
+    if (this.isSaving(draftId)) return false;
+    this.saving.add(draftId);
+    for (const listener of this.listeners) listener();
+    return true;
+  }
+
+  finishSave(draftId: string) {
+    this.saving.delete(draftId);
     for (const listener of this.listeners) listener();
   }
 
@@ -303,13 +334,27 @@ async function submitManuscript(
   scope: Scope,
   request: SaveRequest,
   reconcile: boolean,
+  isCurrent: () => boolean,
 ): Promise<Outcome<ManuscriptWriteResult>> {
   const { operationId, intent, text } = request;
   if (reconcile) {
     const receipt = await port.readManuscriptReceipt({ ...scope, operationId, intent }).result;
-    if (!receipt.ok) return receipt;
+    if (!receipt.ok) {
+      // A definitive receipt refusal allows explicit discard while retaining the operation identity.
+      const definite = [
+        "operation_conflict",
+        "record_not_found",
+        "project_in_setup",
+        "invalid_message",
+        "unsupported_version",
+        "policy_mismatch",
+        "unauthorized",
+      ].includes(receipt.error.code);
+      return definite ? receipt : failure("uncertain");
+    }
     if (receipt.value.receipt) return { ok: true, value: receipt.value.receipt };
   }
+  if (!isCurrent()) return failure("uncertain");
   const { draftId, expectedRevisionId, saveReason } = intent;
   return stagedCommand(
     { sendTextPart: (id, part) => port.stageManuscriptPart(id, { ...scope, ...part }) },
@@ -364,7 +409,7 @@ export function ManuscriptView({
   readonly jump: ManuscriptJump | undefined;
   readonly drafts: ManuscriptDrafts;
   readonly onWriting: (writing: boolean) => void;
-  readonly onSaveForClose: (save: (() => Promise<void>) | undefined) => void;
+  readonly onSaveForClose: (save: (() => Promise<boolean>) | undefined) => void;
   /** An ordinary quit is stopping services; editing and saving wait. */
   readonly locked?: boolean;
 }) {
@@ -483,7 +528,7 @@ function CommittedManuscript({
   readonly port: FoundationPort;
   readonly scope: Scope | undefined;
   readonly onWriting: (writing: boolean) => void;
-  readonly onSaveForClose: (save: (() => Promise<void>) | undefined) => void;
+  readonly onSaveForClose: (save: (() => Promise<boolean>) | undefined) => void;
   readonly onSaved: (content: ManuscriptContent) => void;
   readonly locked: boolean;
 }) {
@@ -494,9 +539,15 @@ function CommittedManuscript({
   const [editingHeading, setEditingHeading] = useState<string>();
   const readingJump = useRef<{ viewport: HTMLElement; top: number } | undefined>(undefined);
   const work = useSyncExternalStore(drafts.subscribe, () => drafts.get(draftId));
-  const [saving, setSaving] = useState(false);
+  const saving = useSyncExternalStore(drafts.subscribe, () => drafts.isSaving(draftId));
+  const liveScope = useRef<Scope | undefined>(undefined);
+  useLayoutEffect(() => {
+    liveScope.current = scope;
+    return () => {
+      liveScope.current = undefined;
+    };
+  }, [scope]);
   const [pasteRefused, setPasteRefused] = useState(false);
-  const busy = useRef(false);
   const [feedback, setFeedback] = useState<
     "invalid" | "failed" | "uncertain" | "conflict" | "saved"
   >();
@@ -542,7 +593,7 @@ function CommittedManuscript({
         // A save being prepared keeps its work so the newest text survives the save.
         if (
           !pending?.request &&
-          !busy.current &&
+          !drafts.isSaving(draftId) &&
           text.ok &&
           saved.ok &&
           text.value === saved.value
@@ -738,12 +789,16 @@ function CommittedManuscript({
 
   async function save() {
     const previous = drafts.get(draftId);
-    if (!scope || !visible || !previous || busy.current) return;
-    busy.current = true;
-    setSaving(true);
+    if (!scope || blocked || locked || !previous || !drafts.startSave(draftId)) return false;
+    const isCurrent = () => liveScope.current === scope;
     setFeedback(undefined);
     let uncertain = previous.request;
     try {
+      if (uncertain?.receiptRefused) {
+        const { operationId, intent, text } = uncertain;
+        uncertain = { operationId, intent, text };
+        change({ ...previous, request: uncertain });
+      }
       const base = previous.base;
       if (!uncertain) {
         const serialized = serializeManuscript(previous.document, { draftId });
@@ -764,7 +819,13 @@ function CommittedManuscript({
             setEditing(true);
           }
           setFeedback("invalid");
-          return;
+          return false;
+        }
+        const contentSha256 = await manuscriptHash(serialized.value);
+        if (!isCurrent()) {
+          release(drafts.get(draftId) ?? previous);
+          setFeedback("failed");
+          return false;
         }
         uncertain = {
           operationId: crypto.randomUUID(),
@@ -773,43 +834,52 @@ function CommittedManuscript({
             draftId,
             expectedRevisionId: base.revision.revisionId,
             saveReason: "manual",
-            contentSha256: await manuscriptHash(serialized.value),
+            contentSha256,
           },
           text: serialized.value,
         };
         change({ ...(drafts.get(draftId) ?? previous), request: uncertain });
       }
-      const result = await submitManuscript(port, scope, uncertain, !!previous.request);
+      const result = await submitManuscript(port, scope, uncertain, !!previous.request, isCurrent);
       const latest = drafts.get(draftId) ?? previous;
       if (!result.ok) {
         const retryReceipt = [
-          "save_uncertain",
-          "outcome_unknown",
-          "timed_out",
+          "uncertain",
+          "timeout",
+          "duplicate_request",
           "disposed",
           "service_unavailable",
           // A rejected bridge call has an unknown outcome, like the other controllers treat it.
           "invalid_service_result",
         ].includes(result.error.code);
-        if (!retryReceipt) release(latest);
-        setFeedback(retryReceipt ? "uncertain" : "failed");
-        return;
+        if (!retryReceipt) {
+          // A conflicting receipt proves that this ID belongs to a different operation.
+          if (previous.request && result.error.code !== "operation_conflict")
+            change({ ...latest, request: { ...uncertain, receiptRefused: true } });
+          else release(latest);
+        }
+        setFeedback(
+          retryReceipt || (previous.request && result.error.code !== "operation_conflict")
+            ? "uncertain"
+            : "failed",
+        );
+        return false;
       }
       if (result.value.manuscriptChange.kind === "conflict") {
         release(latest);
         setFeedback("conflict");
-        return;
+        return false;
       }
       const savedDocument = parseManuscript(uncertain.text, { draftId });
       if (!savedDocument.ok) {
         setFeedback("uncertain");
-        return;
+        return false;
       }
       const saved = {
         revision: result.value.manuscriptChange.revision,
         document: savedDocument.value,
       };
-      if (!latest.request || latest.request.operationId !== uncertain.operationId) return;
+      if (latest.request?.operationId !== uncertain.operationId) return false;
       onSaved(saved);
       const working = serializeManuscript(latest.document, { draftId });
       change(
@@ -820,21 +890,27 @@ function CommittedManuscript({
       // Text kept over the new base may hold units that this save retired, e.g. restored by undo.
       editor.current?.refreshIdentities();
       setFeedback("saved");
+      return true;
     } catch {
       setFeedback(uncertain ? "uncertain" : "failed");
+      return false;
     } finally {
-      setSaving(false);
-      busy.current = false;
+      drafts.finishSave(draftId);
     }
   }
 
+  const latestSave = useRef(save);
   useLayoutEffect(() => {
-    if (!scope || !visible || !work) return;
-    onSaveForClose(save);
+    latestSave.current = save;
+  });
+  const hasWork = !!work;
+  useLayoutEffect(() => {
+    if (!scope || blocked || !hasWork) return;
+    onSaveForClose(() => latestSave.current());
     return () => {
       onSaveForClose(undefined);
     };
-  });
+  }, [blocked, hasWork, onSaveForClose, scope]);
 
   const modeLabel = message(locale, editing ? "menu.edit" : "manuscript.preview");
   const saveLabel = saving
@@ -897,7 +973,7 @@ function CommittedManuscript({
               <button
                 type="button"
                 className="primitive-button"
-                disabled={saving || !!work.request || locked}
+                disabled={saving || (!!work.request && !work.request.receiptRefused) || locked}
                 onClick={() => {
                   change(undefined);
                   setFeedback(undefined);

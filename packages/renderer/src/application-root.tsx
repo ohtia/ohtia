@@ -730,6 +730,9 @@ function ApplicationContent({ bridge }: { readonly bridge: DesktopBridge }) {
                   collections={collections}
                   manuscriptPort={bridge.foundation}
                   manuscriptLifecycle={bridge.commands}
+                  {...(profileLease && profileLease.projectId === currentProjectId
+                    ? { manuscriptProject: { lease: profileLease, guard: projects.pendingWork } }
+                    : {})}
                   onManuscriptVisibility={setVisibleManuscript}
                   navigator={navigator}
                   {...(profile && profileLease && profileLanguage
