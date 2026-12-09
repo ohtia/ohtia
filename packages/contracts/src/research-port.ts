@@ -100,6 +100,15 @@ import {
   type PrivateNoteWriteResult,
 } from "./private-note.js";
 
+import {
+  isProfileReviewIntent,
+  isProfileReviewSnapshot,
+  isProfileReviewWrite,
+  type ProfileReviewReceipt,
+  type ProfileReviewSnapshot,
+  type ProfileReviewWrite,
+} from "./profile-review.js";
+
 export const researchOperations = [
   "agentPreference.list",
   "agentPreference.replace",
@@ -117,6 +126,9 @@ export const researchOperations = [
   "profile.stagePart",
   "profile.save",
   "profile.receipt",
+  "profile.reviewRead",
+  "profile.review",
+  "profile.reviewReceipt",
   "manuscript.list",
   "manuscript.read",
   "manuscript.readPart",
@@ -722,6 +734,7 @@ export type ResearchEvent =
         | "manuscript"
         | "privateNote"
         | "researchStage"
+        | "profileReview"
         | "conversation"
         | "timeline"
         | "usagePause"
@@ -802,6 +815,9 @@ export interface ResearchInputs {
   "stage.history": ResearchInputs["stage.read"] & { readonly revision: number };
   "stage.transition": ProjectResearchScope & StageTransitionPayload;
   "stage.receipt": ResearchInputs["stage.transition"] & { readonly operationId: string };
+  "profile.reviewRead": ProjectResearchScope & { readonly reviewId: string | null };
+  "profile.review": ProjectResearchScope & ResearchPayloads["profile.review"];
+  "profile.reviewReceipt": ResearchInputs["profile.review"] & { readonly operationId: string };
   "profile.read": ProjectResearchScope & { readonly revisionId: string | null };
   "profile.stagePart": ProjectResearchScope & TextPart;
   "profile.readPart": ProjectResearchScope & {
@@ -923,6 +939,9 @@ export interface ResearchOutputs {
   "stage.history": StageDecision;
   "stage.transition": StageTransitionResult;
   "stage.receipt": StageReceiptResult;
+  "profile.reviewRead": ProfileReviewSnapshot;
+  "profile.review": ProfileReviewWrite;
+  "profile.reviewReceipt": ProfileReviewReceipt;
   "profile.read": ProfileReadResult;
   "profile.readPart": {
     readonly projectId: string;
@@ -1039,6 +1058,14 @@ export interface ResearchPort {
     input: ResearchInputs["stage.transition"],
   ): PortCall<StageTransitionResult>;
   readStageReceipt(input: ResearchInputs["stage.receipt"]): PortCall<StageReceiptResult>;
+  readProfileReview(input: ResearchInputs["profile.reviewRead"]): PortCall<ProfileReviewSnapshot>;
+  recordProfileReview(
+    operationId: string,
+    input: ResearchInputs["profile.review"],
+  ): PortCall<ProfileReviewWrite>;
+  readProfileReviewReceipt(
+    input: ResearchInputs["profile.reviewReceipt"],
+  ): PortCall<ProfileReviewReceipt>;
   readThesisProfile(input: ResearchInputs["profile.read"]): PortCall<ProfileReadResult>;
   readThesisProfilePart(
     input: ResearchInputs["profile.readPart"],
@@ -1204,6 +1231,7 @@ export function isResearchMutation(value: string): value is WindowResearchComman
     "project.open",
     "project.rename",
     "profile.save",
+    "profile.review",
     "manuscript.create",
     "manuscript.save",
     "privateNote.create",
@@ -1431,6 +1459,9 @@ export function projectResearchScope(request: Request): ProjectResearchScope | u
     case "profile.stagePart":
     case "profile.save":
     case "profile.receipt":
+    case "profile.reviewRead":
+    case "profile.review":
+    case "profile.reviewReceipt":
       return request.payload;
   }
 }
@@ -1844,6 +1875,27 @@ export function researchInput(operation: ResearchOperation, value: unknown): boo
         opaque(value.subscriptionId) &&
         opaque(value.operationId) &&
         isStageTransition(value, ["subscriptionId", "operationId"])
+      );
+    case "profile.reviewRead":
+      return (
+        exact(value, ["projectId", "subscriptionId", "reviewId"]) &&
+        isResearchId(value.projectId) &&
+        opaque(value.subscriptionId) &&
+        nullable(value.reviewId, isResearchId)
+      );
+    case "profile.review":
+    case "profile.reviewReceipt":
+      return (
+        exact(
+          value,
+          operation === "profile.review"
+            ? ["projectId", "subscriptionId", "intent"]
+            : ["projectId", "subscriptionId", "intent", "operationId"],
+        ) &&
+        isResearchId(value.projectId) &&
+        opaque(value.subscriptionId) &&
+        isProfileReviewIntent(value.intent) &&
+        (operation === "profile.review" || opaque(value.operationId))
       );
     case "profile.read":
       return (
@@ -2604,6 +2656,15 @@ export function researchOutput(operation: ResearchOperation, value: unknown): bo
           value.receipt.stageDecision.stageId === value.stageId &&
           value.receipt.stageDecision.operationId === value.operationId))
     );
+  if (operation === "profile.reviewRead") return isProfileReviewSnapshot(value);
+  if (operation === "profile.review") return isProfileReviewWrite(value);
+  if (operation === "profile.reviewReceipt")
+    return (
+      exact(value, ["projectId", "operationId", "receipt"]) &&
+      isResearchId(value.projectId) &&
+      opaque(value.operationId) &&
+      (value.receipt === null || isProfileReviewWrite(value.receipt))
+    );
   if (operation === "profile.read") return profileReadResult(value);
   if (operation === "profile.readPart")
     return (
@@ -3231,6 +3292,7 @@ export function isResearchEvent(value: unknown): value is ResearchEvent {
       "manuscript",
       "privateNote",
       "researchStage",
+      "profileReview",
       "conversation",
       "timeline",
       "usagePause",
@@ -3433,6 +3495,41 @@ export function researchResultMatches(
         (obj(output.receipt) &&
           stageDecisionMatches(input, output.receipt.stageDecision, input.operationId)))
     );
+  if (operation === "profile.reviewRead")
+    return (
+      output.projectId === input.projectId &&
+      (input.reviewId === null || (obj(output.review) && output.review.reviewId === input.reviewId))
+    );
+  if (operation === "profile.review" || operation === "profile.reviewReceipt") {
+    if (
+      operation === "profile.reviewReceipt" &&
+      (output.projectId !== input.projectId || output.operationId !== input.operationId)
+    )
+      return false;
+    if (operation === "profile.reviewReceipt" && output.receipt === null) return true;
+    const write = operation === "profile.review" ? output : output.receipt;
+    if (!isProfileReviewWrite(write)) return false;
+    const {
+      projectId,
+      operationId: id,
+      profileRevisionId,
+      expectedReviewId,
+      locale,
+      decision,
+      remainingConditions,
+    } = write.profileReview;
+    return (
+      projectId === input.projectId &&
+      id === (operation === "profile.review" ? operationId : input.operationId) &&
+      canonicalJson({
+        profileRevisionId,
+        expectedReviewId,
+        locale,
+        decision,
+        remainingConditions,
+      }) === canonicalJson(input.intent)
+    );
+  }
   if (operation === "profile.read")
     return (
       output.projectId === input.projectId &&

@@ -65,6 +65,7 @@
     "tests/private-note-contracts.test.ts",
     "tests/private-notes-editor.test.ts",
     "tests/private-notes.test.ts",
+    "tests/profile-review-view.test.ts",
     "tests/project-close.test.ts",
     "tests/project-memory.test.ts",
     "tests/project-opening.test.ts",

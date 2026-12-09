@@ -13,6 +13,7 @@ import {
 } from "@ohtia/contracts";
 import { canonicalJson } from "./research.js";
 import { TextStaging } from "./research-text.js";
+import { profileReviewHash } from "./profile-reviews.js";
 import { profileSaveHash } from "./thesis-profile.js";
 import { stageTransitionHash, stageTransitionPayload } from "./research-stage.js";
 import { manuscriptIntentHash, manuscriptSaveIntent } from "./manuscript-revisions.js";
@@ -362,19 +363,25 @@ export class ResearchService {
         request.operation === "stage.transition"
           ? stageTransitionPayload(request.payload)
           : undefined;
-      let payload: unknown = stagePayload ?? request.payload;
+      const reviewPayload =
+        request.operation === "profile.review"
+          ? { projectId: request.payload.projectId, intent: request.payload.intent }
+          : undefined;
+      let payload: unknown = stagePayload ?? reviewPayload ?? request.payload;
       const payloadHash =
         request.operation === "profile.save"
           ? profileSaveHash(request.payload)
           : stagePayload
             ? stageTransitionHash(stagePayload)
-            : createHash("sha256").update(canonicalJson(payload)).digest("hex");
+            : reviewPayload
+              ? profileReviewHash(reviewPayload)
+              : createHash("sha256").update(canonicalJson(payload)).digest("hex");
       const receipt = await this.storage.readResearchReceipt(
         request.operationId,
         request.operation,
         payloadHash,
       );
-      if (stagePayload && scopeKey && this.streams.get(scopeKey) !== selected) {
+      if ((stagePayload || reviewPayload) && scopeKey && this.streams.get(scopeKey) !== selected) {
         respond(failure("stale_generation"));
         return true;
       }
@@ -465,6 +472,7 @@ export class ResearchService {
         if (
           request.operation !== "project.rename" &&
           request.operation !== "profile.save" &&
+          request.operation !== "profile.review" &&
           request.operation !== "stage.transition"
         )
           await this.provider.pump();

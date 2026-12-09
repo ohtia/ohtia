@@ -2,6 +2,7 @@ import {
   decodeStoredProfileContent,
   encodeProfileContent,
   failure,
+  isProfileReviewIntent,
   profileSchemaVersion,
   splitText,
   utf8Size,
@@ -10,6 +11,10 @@ import {
   type ProfileField,
   type ProfileFields,
   type ProfileRevision,
+  type ProfileReviewDecision,
+  type ProfileReviewIntent,
+  type ProfileReviewSnapshot,
+  type InterfaceLocale,
   type ProfileSaveResult,
   type ResearchInputs,
 } from "@ohtia/contracts";
@@ -31,6 +36,9 @@ type ProfilePort = Pick<
   | "stageThesisProfilePart"
   | "saveThesisProfile"
   | "readThesisProfileReceipt"
+  | "readProfileReview"
+  | "recordProfileReview"
+  | "readProfileReviewReceipt"
 >;
 type ProjectScope = Pick<ResearchInputs["profile.read"], "projectId" | "subscriptionId">;
 interface SavedProfile {
@@ -46,7 +54,21 @@ interface SaveIntent {
 type Notice =
   "invalid" | "tooLarge" | "conflict" | "saveFailed" | "uncertain" | "saved" | "refreshFailed";
 
+interface ReviewState {
+  readonly snapshot?: ProfileReviewSnapshot | undefined;
+  readonly previous?: SavedProfile | undefined;
+  readonly previousFailed?: boolean | undefined;
+  readonly readFailed?: boolean | undefined;
+  readonly intent?:
+    { readonly operationId: string; readonly payload: ProfileReviewIntent } | undefined;
+  readonly text: string;
+  readonly busy: boolean;
+  readonly loading: boolean;
+  readonly notice?: "invalid" | "failed" | "stale" | "uncertain" | "recorded" | undefined;
+}
+
 interface ProfileState {
+  readonly review: ReviewState;
   readonly saved: SavedProfile | null | undefined;
   readonly draft: ProfileDraft;
   readonly busy: boolean;
@@ -75,6 +97,8 @@ function revisionNumber(profile: SavedProfile | null | undefined): number {
 export class ThesisProfileController {
   private binding: Binding | undefined;
   private observedRevision = 0;
+  private reviewRead = 0;
+  private observedReview = 0;
 
   changed(revision: number): void {
     if (revision <= this.observedRevision) return;
@@ -82,6 +106,7 @@ export class ThesisProfileController {
     if (revision > revisionNumber(this.state.saved)) void this.load();
   }
   private state: ProfileState = {
+    review: { text: "", busy: false, loading: false },
     saved: undefined,
     draft: {},
     busy: false,
@@ -124,6 +149,16 @@ export class ThesisProfileController {
     this.update({
       reading: false,
       busy: false,
+      review: {
+        ...this.state.review,
+        snapshot: undefined,
+        previous: undefined,
+        previousFailed: false,
+        readFailed: false,
+        busy: false,
+        loading: false,
+        notice: this.state.review.intent ? "uncertain" : undefined,
+      },
       readFailed: false,
       ...(this.state.intent ? { notice: "uncertain" } : {}),
     });
@@ -140,13 +175,21 @@ export class ThesisProfileController {
     if (!this.current(binding) || binding.scope?.subscriptionId === subscriptionId) return;
     if (!subscriptionId) {
       binding.scope = undefined;
+      this.updateReview({
+        snapshot: undefined,
+        previous: undefined,
+        previousFailed: false,
+        loading: false,
+      });
       return;
     }
     const replacing = binding.lastSubscriptionId !== undefined;
     binding.lastSubscriptionId = subscriptionId;
     binding.scope = { projectId: binding.lease.projectId, subscriptionId };
     this.observedRevision = 0;
+    this.observedReview = 0;
     this.resume(replacing);
+    void this.refreshReview();
   }
 
   private resume(retry: boolean): void {
@@ -281,6 +324,7 @@ export class ThesisProfileController {
         this.update({ conflict: true, notice: "conflict" });
       } else {
         this.update({ saved, conflict: false, notice: undefined });
+        if (changed || this.state.review.snapshot === undefined) void this.refreshReview();
       }
     } catch {
       if (this.current(binding) && binding.scope === scope) this.update({ readFailed: true });
@@ -450,7 +494,216 @@ export class ThesisProfileController {
       notice: "saved",
       editing: undefined,
     });
+    void this.refreshReview();
     await this.refreshSaved();
+  }
+
+  private updateReview(patch: Partial<ReviewState>) {
+    this.update({ review: { ...this.state.review, ...patch } });
+  }
+
+  reviewChanged(sequence: number): void {
+    if (sequence <= this.observedReview) return;
+    this.observedReview = sequence;
+    if (sequence > (this.state.review.snapshot?.review?.sequence ?? 0)) void this.refreshReview();
+  }
+
+  refreshReview = async (): Promise<void> => {
+    const binding = this.binding;
+    if (!this.current(binding) || !binding.scope) return;
+    const scope = binding.scope;
+    const read = ++this.reviewRead;
+    this.updateReview({ loading: true });
+    const current = () =>
+      this.current(binding) && binding.scope === scope && this.reviewRead === read;
+    try {
+      const response = await this.call(binding, () =>
+        this.port.readProfileReview({ ...scope, reviewId: null }),
+      );
+      if (!current()) return;
+      if (
+        !response.ok ||
+        response.value.projectId !== scope.projectId ||
+        (response.value.review?.sequence ?? 0) < this.observedReview
+      ) {
+        this.updateReview({ readFailed: true });
+        return;
+      }
+      const snapshot = response.value;
+      const reviewChanged =
+        this.state.review.snapshot?.review?.reviewId !== snapshot.review?.reviewId;
+      this.updateReview({
+        snapshot,
+        readFailed: false,
+        ...(reviewChanged ? { previous: undefined, previousFailed: false } : {}),
+      });
+    } catch {
+      if (current()) this.updateReview({ readFailed: true });
+    } finally {
+      if (current()) this.updateReview({ loading: false });
+    }
+  };
+
+  inspectPreviousReview = async (): Promise<void> => {
+    const binding = this.binding;
+    const review = this.state.review.snapshot?.review;
+    if (!this.current(binding) || !binding.scope || !review) return;
+    const scope = binding.scope;
+    this.updateReview({ previousFailed: false });
+    try {
+      const previous = await this.read(binding, scope, review.profileRevisionId);
+      if (
+        this.current(binding) &&
+        binding.scope === scope &&
+        this.state.review.snapshot?.review?.reviewId === review.reviewId &&
+        previous
+      )
+        this.updateReview({ previous });
+    } catch {
+      if (
+        this.current(binding) &&
+        binding.scope === scope &&
+        this.state.review.snapshot?.review?.reviewId === review.reviewId
+      )
+        this.updateReview({ previousFailed: true });
+    }
+  };
+
+  editReview = (text: string): void => {
+    if (!this.state.review.intent) this.updateReview({ text, notice: undefined });
+  };
+
+  decideReview = async (
+    decision: ProfileReviewDecision,
+    locale: InterfaceLocale,
+  ): Promise<void> => {
+    const binding = this.binding;
+    const { review, saved, busy, reading, conflict, readFailed, intent } = this.state;
+    const profileRevisionId = saved?.revision.revisionId;
+    if (
+      !this.current(binding) ||
+      !binding.scope ||
+      !profileRevisionId ||
+      review.snapshot?.currentProfileRevisionId !== profileRevisionId ||
+      review.loading ||
+      review.readFailed ||
+      review.busy ||
+      review.intent ||
+      busy ||
+      intent ||
+      reading ||
+      conflict ||
+      readFailed
+    )
+      return;
+    const payload = {
+      profileRevisionId,
+      expectedReviewId: review.snapshot.review?.reviewId ?? null,
+      locale,
+      decision,
+      remainingConditions: review.text
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .filter(Boolean),
+    };
+    if (!isProfileReviewIntent(payload)) {
+      this.updateReview({ notice: "invalid" });
+      return;
+    }
+    const operation = { operationId: this.nextId(), payload };
+    this.updateReview({ intent: operation, notice: undefined });
+    await this.sendReview(false);
+  };
+
+  reconcileReview = async (): Promise<void> => {
+    await this.sendReview(true);
+  };
+
+  private async sendReview(reconcile: boolean): Promise<void> {
+    const binding = this.binding;
+    const { busy, intent } = this.state.review;
+    if (!this.current(binding) || !binding.scope || busy || !intent) return;
+    const scope = binding.scope;
+    const current = () => this.current(binding) && binding.scope === scope;
+    const request = { ...scope, intent: intent.payload };
+    this.updateReview({ busy: true });
+    try {
+      const result = reconcile
+        ? await this.call(binding, () =>
+            this.port.readProfileReviewReceipt({ ...request, operationId: intent.operationId }),
+          )
+        : undefined;
+      if (!current()) return;
+      if (result && !result.ok) {
+        // A failed read cannot settle the earlier write. An operation conflict is definitive:
+        // the persisted identity belongs to a different command or canonical intent.
+        this.updateReview(
+          result.error.code === "operation_conflict"
+            ? { intent: undefined, notice: "failed" }
+            : { notice: "uncertain" },
+        );
+        return;
+      }
+      const recorded = result?.value.receipt
+        ? { ok: true as const, value: result.value.receipt }
+        : await this.call(binding, () =>
+            this.port.recordProfileReview(intent.operationId, request),
+          );
+      if (!current()) return;
+      if (recorded.ok) {
+        const decision = recorded.value.profileReview;
+        const snapshot = this.state.review.snapshot;
+        const current =
+          snapshot?.currentProfileRevisionId === decision.profileRevisionId &&
+          (snapshot.review?.sequence ?? 0) <= decision.sequence;
+        this.updateReview({
+          intent: undefined,
+          text: "",
+          notice: "recorded",
+          ...(current
+            ? {
+                snapshot: { ...snapshot, review: decision, changedFields: [] },
+                previous: undefined,
+                previousFailed: false,
+              }
+            : {}),
+        });
+        this.observedReview = Math.max(this.observedReview, decision.sequence);
+        void this.refreshReview();
+        return;
+      }
+      const { code } = recorded.error;
+      if (
+        ![
+          "operation_conflict",
+          "record_not_found",
+          "project_in_setup",
+          "stale_revision",
+          "input_changed",
+          "invalid_message",
+          "limit_reached",
+          "storage_failed",
+        ].includes(code)
+      ) {
+        this.updateReview({ notice: "uncertain" });
+        return;
+      }
+      const stale = code === "stale_revision" || code === "input_changed";
+      this.updateReview({ intent: undefined, notice: stale ? "stale" : "failed" });
+      if (stale) {
+        void this.refreshReview();
+        void this.load();
+      }
+    } catch {
+      if (current()) this.updateReview({ notice: "uncertain" });
+    } finally {
+      if (this.current(binding)) {
+        this.updateReview({
+          busy: false,
+          ...(binding.scope !== scope && this.state.review.intent ? { notice: "uncertain" } : {}),
+        });
+      }
+    }
   }
 
   refreshSaved = async (): Promise<void> => {

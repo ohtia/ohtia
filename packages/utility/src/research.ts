@@ -13,6 +13,7 @@ import * as crypto from "node:crypto";
 import { type Generated, type Kysely, type Selectable, sql } from "kysely";
 import {
   isUsagePauseConnection,
+  isProfileReviewIntent,
   canonicalJson,
   isUnicodeText,
   failure,
@@ -110,12 +111,20 @@ import {
   type PrivateNoteSchema,
 } from "./private-notes.js";
 
+import {
+  profileReviewHash,
+  profileReviewWrite,
+  recordProfileReview,
+  type ProfileReviewSchema,
+} from "./profile-reviews.js";
+
 export interface ResearchSchema
   extends
     TaskSchema,
     MemorySchema,
     AgentPreferenceSchema,
     ThesisProfileSchema,
+    ProfileReviewSchema,
     ResearchStageSchema,
     ManuscriptSchema,
     PrivateNoteSchema {
@@ -326,6 +335,7 @@ const payloadKeys = {
   "task.cancelAll": [],
   "project.rename": ["projectId", "title", "subtitle", "expectedTitleRevision"],
   "profile.save": ["projectId", "expectedRevision", "patch"],
+  "profile.review": ["projectId", "intent"],
   "stage.transition": ["projectId", "stageId", "expectedRevision", "decision"],
   "manuscript.create": ["projectId", "title"],
   "manuscript.save": ["projectId", "draftId", "expectedRevisionId", "saveReason", "markdown"],
@@ -362,6 +372,15 @@ export async function applyResearchCommand(
   try {
     let hex: string;
     switch (input.command) {
+      case "profile.review":
+        if (
+          Object.keys(input.payload).sort().join(",") !== "intent,projectId" ||
+          !isProfileReviewIntent(input.payload.intent) ||
+          !isEntityId(input.payload.projectId)
+        )
+          return failure("invalid_message");
+        hex = profileReviewHash(input.payload);
+        break;
       case "profile.save":
         hex = profileSaveHash(input.payload);
         break;
@@ -749,6 +768,12 @@ export async function applyResearchCommand(
       result = recorded.value;
       break;
     }
+    case "profile.review": {
+      const recorded = await recordProfileReview(db, input.payload, input.operationId, now);
+      if (!recorded.ok) return recorded;
+      result = recorded.value;
+      break;
+    }
     case "profile.save": {
       const saved = await saveProfile(db, input.payload, input.operationId);
       if (!saved.ok) return saved;
@@ -1003,6 +1028,8 @@ export async function researchReceiptResult(
     return manuscriptReceiptResult(db, receipt.command, receipt.operation_id, receipt.result_id);
   if (receipt.command === "stage.transition")
     return stageReceiptResult(db, receipt.operation_id, receipt.result_id);
+  if (receipt.command === "profile.review")
+    return profileReviewWrite(db, receipt.operation_id, receipt.result_id);
   if (receipt.command === "profile.save")
     return profileReceiptResult(db, receipt.operation_id, receipt.result_id);
   if (receipt.command === "project.rename") {

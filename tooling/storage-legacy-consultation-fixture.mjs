@@ -127,7 +127,19 @@ import { preferencesSchema as entryTextPreferencesSchema } from "../packages/uti
 
 const preferenceAttemptFields =
   attemptFields + ",usage_report_deadline_at,account_fingerprint,requested_effort,observed_effort";
+import { objects as privateNotes } from "../packages/utility/src/migrations/0044_private_notes.mjs";
+
+export const preProfileReviewsSql = `
+  DROP TRIGGER profile_review_receipt;
+  DROP TABLE thesis_profile_reviews;
+  DROP TRIGGER receipts_commands;
+  ${privateNotes.receipts_commands};
+  DELETE FROM kysely_migration WHERE name='0045_profile_reviews';
+  DELETE FROM ohtia_migration_artifacts WHERE name='0045_profile_reviews';
+  PRAGMA user_version=44;
+`;
 export const prePrivateNotesSql = `
+  ${preProfileReviewsSql}
   DROP TRIGGER private_note_receipt_scope;
   DROP TABLE private_note_revisions;
   DROP TABLE private_notes;

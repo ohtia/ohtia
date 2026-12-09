@@ -174,5 +174,9 @@
   {
     "name": "0044_private_notes",
     "sha256": "9b5c50740ea08ba54aef61be177cc9d3aad7d69ca6d0d95180ec3b240168491b"
+  },
+  {
+    "name": "0045_profile_reviews",
+    "sha256": "827ac44d107374d3959daf8823afae0e46c7939dc5b7d86a768cb59dda709e27"
   }
 ]

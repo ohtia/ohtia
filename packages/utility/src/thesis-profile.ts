@@ -74,7 +74,7 @@ export async function confirmedThesis(
   return project.setup_confirmed_at ? { ok: true, value: id } : failure("project_in_setup");
 }
 
-async function currentRevision(db: Kysely<ResearchSchema>, project: Uint8Array) {
+export async function currentRevision(db: Kysely<ResearchSchema>, project: Uint8Array) {
   return db
     .selectFrom("thesis_profile_heads as h")
     .innerJoin("thesis_profile_revisions as r", "r.id", "h.revision_id")
@@ -115,7 +115,7 @@ function metadata(row: ThesisProfileRevisionRow): ProfileRevision {
   };
 }
 
-function storedProfile(encoded: string): ProfileContent {
+export function storedProfile(encoded: string): ProfileContent {
   const decoded = decodeStoredProfileContent(encoded);
   if (!decoded) throw new Error("Invalid stored thesis profile content.");
   return decoded;
@@ -261,7 +261,11 @@ export async function saveProfile(
   return { ok: true, value: id };
 }
 
-async function exactRevision(db: Kysely<ResearchSchema>, project: Uint8Array, revision: string) {
+export async function exactRevision(
+  db: Kysely<ResearchSchema>,
+  project: Uint8Array,
+  revision: string,
+) {
   return db
     .selectFrom("thesis_profile_revisions")
     .selectAll()

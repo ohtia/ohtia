@@ -156,6 +156,27 @@ try {
   const question = "한글 연구 질문 · ملاحظات";
   await firstQuestion.fill(question);
 
+  const review = (page) =>
+    profile(page).getByRole("region", { name: text("profile.review.title") });
+  await expect(review(page)).toContainText(text("profile.review.none"));
+  await expect(review(page)).toContainText(text("profile.review.unsaved"));
+  await review(page)
+    .getByText(text("profile.review.inspect", { number: 1 }), { exact: true })
+    .press("Enter");
+  await expect(
+    review(page).getByRole("textbox", { name: text("profile.review.conditions") }),
+  ).toBeVisible();
+  const condition = "Confirmar el requisito de extensión";
+  await review(page)
+    .getByRole("textbox", { name: text("profile.review.conditions") })
+    .fill(condition);
+  await button(review(page), "profile.review.confirm").press("Enter");
+  await expect(review(page)).toContainText(text("profile.review.latest", { number: 1 }));
+  await expect(review(page)).toContainText(text("profile.review.decision.confirmed"));
+  await expect(review(page)).toContainText(condition);
+  await expect(firstQuestion).toHaveValue(question);
+  record("explicit-review-of-saved-revision-with-unsaved-edit-and-open-condition");
+
   const opened = app.waitForEvent("window");
   await page.evaluate(() => window.ohtia.bootstrap.newWindow());
   const second = await opened;
@@ -229,6 +250,14 @@ try {
   await openFromNavigator(page, "research", "research");
   await expect(profile(page)).toContainText(text("profile.savedVersion", { number: 3 }));
   await expect(field(page, "questions")).toContainText(question);
+  await expect(review(page)).toContainText(text("profile.review.latest", { number: 1 }));
+  await expect(review(page)).toContainText(text("profile.review.historical"));
+  await expect(review(page)).toContainText(text("profile.review.changed"));
+  await review(page).getByText(text("profile.review.previous"), { exact: true }).press("Enter");
+  await expect(review(page).locator("details[open] .profile-review-synthesis")).toContainText(
+    text("profile.state.unknown"),
+  );
+  record("restart-restores-review-evidence-and-requires-review-of-new-revision");
   await expect(field(page, "questions")).toContainText(text("profile.origin.researcher_statement"));
   await openFromNavigator(page, "schedule", "schedule");
   await expect(field(page, "deadline")).toContainText(text("profile.state.unknown"));

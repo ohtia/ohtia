@@ -149,6 +149,7 @@ export const conversationBusyReasons = [
 export type ConversationBusyReason = (typeof conversationBusyReasons)[number];
 
 export interface ResearchPayloads {
+  readonly "profile.review": import("./profile-review.js").ProfileReviewPayload;
   readonly "profile.save": {
     readonly projectId: string;
     readonly expectedRevision: number;
@@ -248,6 +249,7 @@ export interface ResearchResult {
   readonly resultId: string;
   readonly outcome?: PlanOutcome;
   readonly titleChange?: ProjectTitleChange;
+  readonly profileReview?: import("./profile-review.js").ProfileReview;
   readonly profileChange?: import("./thesis-profile.js").ProfileChange;
   readonly manuscriptChange?: import("./manuscript.js").ManuscriptWriteResult["manuscriptChange"];
   readonly stageDecision?: import("./research-stage.js").StageTransitionResult["stageDecision"];
@@ -299,6 +301,7 @@ export const researchCommands = [
   "project.open",
   "project.rename",
   "profile.save",
+  "profile.review",
   "manuscript.create",
   "manuscript.save",
   "privateNote.create",

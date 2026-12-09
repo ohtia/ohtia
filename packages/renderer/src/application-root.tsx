@@ -202,6 +202,8 @@ function ApplicationContent({ bridge }: { readonly bridge: DesktopBridge }) {
         if (record === "project") projects.noteProject();
         if (record === "profile" && id === conversation.snapshot().scope.projectId)
           profileDrafts.get(id)?.changed(revision);
+        if (record === "profileReview" && id === conversation.snapshot().scope.projectId)
+          profileDrafts.get(id)?.reviewChanged(revision);
         if (record === "researchStage" && id === conversation.snapshot().scope.projectId)
           navigator.changed(id, revision);
         if (record === "privateNote" && id === conversation.snapshot().scope.projectId)
