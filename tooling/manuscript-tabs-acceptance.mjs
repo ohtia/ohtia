@@ -10,6 +10,8 @@ import {
   shortTemporaryDirectory,
 } from "./desktop-launch.mjs";
 import { setNativeViewport } from "./design-viewport.mjs";
+import { invokeNativeMenu } from "./command-acceptance.mjs";
+import { focusNative } from "./command-native-focus.mjs";
 import {
   desktopChannels,
   failure,
@@ -114,10 +116,10 @@ try {
 
   // Observe broker replies in main without changing the packaged code or the preload bridge.
   await native.evaluate(
-    (window, { channel, rejection }) => {
+    (window, { channel, rejection, unconfirmed }) => {
       const frame = window.webContents.mainFrame;
       const send = frame.send;
-      globalThis.manuscriptProbe = { subscription: null, rejectRead: false };
+      globalThis.manuscriptProbe = { subscription: null, rejectRead: false, loseSave: false };
       frame.send = function (name, ...values) {
         if (name === channel && typeof values[0] === "string") {
           const response = JSON.parse(values[0]);
@@ -131,12 +133,20 @@ try {
                 payload: rejection,
               });
             }
+            if (response.operation === "manuscript.save" && globalThis.manuscriptProbe.loseSave) {
+              globalThis.manuscriptProbe.loseSave = false;
+              values[0] = JSON.stringify({ ...response, payload: unconfirmed });
+            }
           }
         }
         send.call(frame, name, ...values);
       };
     },
-    { channel: desktopChannels.reply, rejection: failure("storage_failed") },
+    {
+      channel: desktopChannels.reply,
+      rejection: failure("storage_failed"),
+      unconfirmed: failure("uncertain"),
+    },
   );
 
   const replace = async (method, read, value) => {
@@ -520,13 +530,93 @@ try {
       true,
     );
     await page.screenshot({ path: path.join(attempt, "v09-single-manuscript.png") });
+    await setNativeViewport(page, native, { width: 1280, height: 720, zoomFactor: 1 });
+    await toolbar.getByRole("button", { name: "Edit", exact: true }).click();
+    async function appendToTitle(text) {
+      await editor.getByRole("heading", { level: 1 }).click();
+      await editor.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
+      await page.keyboard.insertText(text);
+      await expect(editor.getByRole("heading", { level: 1 })).toContainText(text);
+    }
+    await appendToTitle(" pendiente");
+    const selection = () =>
+      editor.evaluate((element) => {
+        const current = element.ownerDocument.getSelection();
+        return [current.anchorNode?.textContent, current.anchorOffset, current.focusOffset];
+      });
+    const pendingSelection = await selection();
+    const concurrent = await save(after.value.revision);
+    await saveButton.click();
+    await expect(saveStatus).toHaveText("The saved manuscript changed. Your edits are kept.");
+    await expect(editor.getByRole("heading", { level: 1 })).toContainText("pendiente");
+    expect(await selection()).toEqual(pendingSelection);
+    await expect
+      .poll(async () => {
+        const result = await call("readManuscript", thesis.id, {
+          draftId: first.draftId,
+          revisionId: null,
+        });
+        return result.value.revision.revisionId;
+      })
+      .toBe(concurrent.revisionId);
+
+    await manuscriptTab.press("Delete");
+    await expect(close.getByRole("button", { name: "Keep open" })).toBeFocused();
+    await close.getByRole("button", { name: "Discard and close" }).click();
+    await expect(manuscriptTab).toHaveCount(0);
+    await expect(navigatorTab).toBeFocused();
+
+    await row("Manuscript").click();
+    await expect(view().getByRole("heading", { level: 1 })).not.toContainText("pendiente");
+    await toolbar.getByRole("button", { name: "Edit", exact: true }).click();
+    await appendToTitle(" recuperado");
+    await app.evaluate(() => {
+      globalThis.manuscriptProbe.loseSave = true;
+    });
+    await saveButton.click();
+    await expect(saveStatus).toHaveText("The save is unconfirmed. Check it before saving again.");
+    await expect(editor.getByRole("heading", { level: 1 })).toContainText("recuperado");
+    const committed = await call("readManuscript", thesis.id, {
+      draftId: first.draftId,
+      revisionId: null,
+    });
+    expect(committed.value.revision.parentRevisionId).toBe(concurrent.revisionId);
+    expect(committed.value.markdown).toContain("recuperado");
+
+    // Close the project with the manuscript in the background, using the original receipt.
+    await navigatorTab.click();
+    await focusNative(native, "close project");
+    await expect
+      .poll(() =>
+        app.evaluate(
+          ({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById("project.close")?.enabled,
+        ),
+      )
+      .toBe(true);
+    await invokeNativeMenu(app, "project.close");
+    await expect(close.getByRole("button", { name: "Keep open" })).toBeFocused();
+    await close.getByRole("button", { name: "Save and close" }).click();
+    await expect(picker).toBeFocused();
+    await expect(explorer.locator(".project-explorer-title")).toHaveCount(0);
+    await selectProject(thesis);
+    await row("Manuscript").click();
+    await expect(view().getByRole("heading", { level: 1 })).toContainText("recuperado");
+    const reopened = await call("readManuscript", thesis.id, {
+      draftId: first.draftId,
+      revisionId: null,
+    });
+    expect(reopened.value.revision.revisionId).toBe(committed.value.revision.revisionId);
     await selectProject(other);
     await expect(center).toBeHidden();
     await expect(row("Resultados")).toHaveCount(0);
     console.log(
-      "V09 passed for the separate toolbar, outline location, mode switch, durable save and 320 CSS px.",
+      "V09 passed for the toolbar, outline, mode switch, narrow reflow, conflict, receipt and pending close.",
     );
   }
+} catch (error) {
+  // A failed assertion can leave pending work that correctly prevents ordinary quit.
+  app?.process().kill("SIGKILL");
+  throw error;
 } finally {
   await app?.close().catch(() => {});
 }

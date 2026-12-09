@@ -10,6 +10,7 @@ import { ProjectExplorer } from "../packages/renderer/src/project-explorer.js";
 import type { useManuscripts } from "../packages/renderer/src/manuscript-view.js";
 import { CommandController } from "../packages/renderer/src/command-controller.js";
 import { ProjectCollections } from "../packages/renderer/src/project-controller.js";
+import { PendingProjectWork } from "../packages/renderer/src/pending-project-work.js";
 import { ConversationController } from "../packages/renderer/src/conversation-controller.js";
 import { LayoutPreferences } from "../packages/renderer/src/layout-preferences.js";
 import {
@@ -1216,13 +1217,19 @@ describe("workspace chrome manuscript close guard", () => {
       switchConversation() {},
     });
     const settings = store();
-    await render(settings.preferences, {
-      projectScope: projectId,
-      project,
-      collections,
-      manuscriptPort: port as unknown as FoundationPort,
-      manuscriptLifecycle: lifecycle,
-    });
+    let current = true;
+    const lease = { projectId, isCurrent: () => current };
+    const guard = new PendingProjectWork(() => (current ? lease : undefined));
+    const showProject = (selected: boolean) =>
+      render(settings.preferences, {
+        ...(selected
+          ? { projectScope: projectId, project, manuscriptProject: { guard, lease } }
+          : {}),
+        collections,
+        manuscriptPort: port as unknown as FoundationPort,
+        manuscriptLifecycle: lifecycle,
+      });
+    await showProject(true);
     const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
     const buttons = () => [...container.querySelectorAll<HTMLButtonElement>("button")];
     const named = (name: string, scope: ParentNode = container) =>
@@ -1275,9 +1282,157 @@ describe("workspace chrome manuscript close guard", () => {
       unload,
       named,
       settle,
+      showProject,
+      evaluateDetach: () => guard.evaluate(lease),
+      revokeSelection: () => {
+        current = false;
+        guard.revokeSelection();
+      },
       collectionSource,
     };
   }
+
+  it("keeps a pending manuscript tab open on request and discards before closing it", async () => {
+    const t = await manuscriptChrome();
+    await t.edit();
+    const tab = () => container.querySelector<HTMLButtonElement>('[role="tab"][id$="-manuscript"]');
+    const requestClose = async () =>
+      act(async () => {
+        tab()!.focus();
+        tab()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+      });
+    await requestClose();
+    const keep = t.named("Keep open", t.dialog()!)!;
+    expect(document.activeElement).toBe(keep);
+    await act(async () => keep.click());
+    expect(document.activeElement).toBe(tab());
+    expect(t.unload()).toBe(true);
+
+    await requestClose();
+    await act(async () => t.named("Discard and close", t.dialog()!)!.click());
+    expect(tab()).toBeNull();
+    expect(document.activeElement?.textContent).toBe("Navigator");
+    expect(t.unload()).toBe(false);
+    expect(t.port.saveManuscript).not.toHaveBeenCalled();
+
+    await act(async () =>
+      t.named("Manuscript", container.querySelector(".project-explorer")!)!.click(),
+    );
+    expect(tab()?.getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector("article.workspace-manuscript")?.textContent).toContain(
+      "Care networks",
+    );
+
+    await t.lock({ locked: true, id: "closing-lock" });
+    await requestClose();
+    expect(tab()).not.toBeNull();
+    expect(t.dialog()).toBeNull();
+    await t.lock({ locked: false });
+
+    await act(async () => t.named("Navigator")!.click());
+    await act(async () => button("Close Manuscript").click());
+    expect(tab()).toBeNull();
+    expect(t.named("Navigator")?.getAttribute("aria-selected")).toBe("true");
+    expect(t.dialog()).toBeNull();
+    t.collectionSource.dispose();
+  });
+
+  it("checks pending work of the selected project even from an inactive manuscript tab", async () => {
+    const t = await manuscriptChrome();
+    await t.edit();
+    await act(async () => t.named("Navigator")!.click());
+    let detach!: ReturnType<typeof t.evaluateDetach>;
+    await act(async () => {
+      detach = t.evaluateDetach();
+    });
+    expect(document.activeElement?.textContent).toBe("Keep open");
+    t.port.saveManuscript.mockImplementationOnce(() => call(failure("storage_failed")));
+    await act(async () => t.named("Save and close", t.dialog()!)!.click());
+    expect(await detach).toEqual({ status: "keep_open" });
+    expect(t.unload()).toBe(true);
+    expect(container.querySelector("[role=textbox]")?.textContent).toContain("New ");
+
+    await act(async () => {
+      detach = t.evaluateDetach();
+    });
+    await act(async () => t.named("Save and close", t.dialog()!)!.click());
+    expect(await detach).toMatchObject({ status: "safe_to_detach" });
+    expect(t.unload()).toBe(false);
+    expect(t.state.text).toContain("New ");
+    expect(t.lifecycle.perform).not.toHaveBeenCalled();
+    t.collectionSource.dispose();
+  });
+
+  it("offers Save and close only after the pending manuscript can be saved", async () => {
+    const t = await manuscriptChrome();
+    await t.edit();
+    await t.showProject(false);
+    t.port.readManuscript.mockImplementationOnce(() => call(failure("storage_failed")));
+    await t.showProject(true);
+    await t.close("window.close");
+    expect(t.dialog()).not.toBeNull();
+    expect(t.named("Save and close", t.dialog()!)).toBeUndefined();
+    expect(t.named("Discard and close", t.dialog()!)?.disabled).toBe(false);
+    await act(async () => t.named("Keep open", t.dialog()!)!.click());
+
+    await t.open();
+    await act(async () => t.named("Try again")!.click());
+    await t.settle();
+    await t.close("window.close");
+    expect(t.named("Save and close", t.dialog()!)?.disabled).toBe(false);
+    t.collectionSource.dispose();
+  });
+
+  it.each(["project", "tab"] as const)(
+    "continues a manuscript %s close after the in-flight save clears pending work",
+    async (target) => {
+      const t = await manuscriptChrome();
+      await t.edit();
+      const save = t.port.saveManuscript.getMockImplementation()!;
+      const acknowledgement = Promise.withResolvers<void>();
+      t.port.saveManuscript.mockImplementationOnce((...args) => ({
+        result: acknowledgement.promise.then(() => save(...args).result),
+        cancel() {},
+      }));
+      await act(async () => t.named("Save")!.click());
+      await t.settle();
+      let detach: ReturnType<typeof t.evaluateDetach> | undefined;
+      if (target === "project") {
+        await act(async () => {
+          detach = t.evaluateDetach();
+        });
+      } else {
+        await act(async () => button("Close Manuscript").click());
+      }
+      expect(t.named("Save and close", t.dialog()!)?.disabled).toBe(true);
+      await act(async () => acknowledgement.resolve());
+      await t.settle();
+      expect(t.dialog()).toBeNull();
+      expect(t.unload()).toBe(false);
+      if (target === "project") expect(await detach).toMatchObject({ status: "safe_to_detach" });
+      else expect(button("Close Manuscript")).toBeNull();
+      t.collectionSource.dispose();
+    },
+  );
+
+  it("revokes a manuscript close decision when its project selection is revoked", async () => {
+    const t = await manuscriptChrome();
+    await t.edit();
+    let detach!: ReturnType<typeof t.evaluateDetach>;
+    await act(async () => {
+      detach = t.evaluateDetach();
+    });
+    const discard = t.named("Discard and close", t.dialog()!)!;
+    await act(async () => {
+      t.revokeSelection();
+      discard.click();
+    });
+    expect(await detach).toEqual({ status: "keep_open" });
+    expect(t.dialog()).toBeNull();
+    expect(t.unload()).toBe(true);
+    expect(t.port.saveManuscript).not.toHaveBeenCalled();
+    t.collectionSource.dispose();
+  });
 
   it("reports pending manuscript text and protects unload only while it is pending", async () => {
     const t = await manuscriptChrome();
