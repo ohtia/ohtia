@@ -1,11 +1,7 @@
 ---
 type: Playbook
 title: Durable foundation storage
-description: Persist research records, manuscript revisions and preferences with scoped operations, durable receipts, bounded transfers and verified migration recovery.
-generated:
-  by: claude-code/claude-opus-5-5
-verified:
-  by: human:AdrianMastronardi
+description: Persist research records, grouped manuscript revisions and preferences with scoped operations, durable receipts, bounded transfers and verified migration recovery.
 ---
 
 # Durable foundation storage
@@ -113,6 +109,10 @@ The utility validates the [canonical title and paragraph subset](draft-format.md
 The scoped application port exposes `manuscript.list` in pages of 20 ordered by manuscript UUID and `manuscript.read` for the current or a specific retained revision. Long content uses the shared text transfer as `manuscript.stagePart` on save and `manuscript.readPart` for an exact revision. Read descriptors bind the revision ID, byte count and hash. The create and save operations return metadata for the immutable result. Malformed or unsupported text is refused before a revision is written. Reads reject corrupt text or a mismatched content hash.
 
 A successful `manuscript.create` or `manuscript.save` commits its revision and receipt together. A save against a retained same-manuscript predecessor that has since lost current status records a conflict receipt with the observed head and leaves both versions intact. An operation fingerprint binds the project, command intent, submitted label or expected revision and save reason, and, for a save, the content hash. The window subscription only authorizes the live request. Replaying identical intent returns its recorded result even after the pointer has advanced. Changed intent with the same operation ID yields `operation_conflict`. After an uncertain acknowledgement, use `manuscript.receipt` with the original operation and intent, including the content digest for a save. A missing receipt permits retrying that operation. Validation and scope refusals leave no receipt or revision, and an aborted transaction preserves the prior current pointer (PRIN-006).
+
+The manuscript editor groups edits into a revision with the `autosave` save reason after at least one second without an edit and at least one second after any active input method composition commits. The originating manuscript tab must be active and its project subscription current. The editor waits while a save is in flight, a close decision is pending, or the application is locked while quitting. Dispatch captures the current buffer and its expected base revision. A confirmed save advances the base of any newer pending text and immediately rechecks whether its quiet interval has elapsed.
+
+An uncertain autosave checks the receipt for its original operation and intent while the originating editor remains active. If the receipt is missing it can replay that operation once. When reconciliation remains uncertain, the editor keeps the request and buffer for explicit retry. A stale revision or definitive save failure pauses automatic writes for the pending text and leaves the manual save and recovery controls available. A newer committed revision never replaces pending text (PRIN-002, PRIN-006 and PRIN-013).
 
 ## Execution-limit receipts
 

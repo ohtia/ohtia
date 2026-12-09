@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as realTimeout } from "node:timers";
 import { TextEncoder } from "node:util";
 import { act, createElement as h } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -120,7 +121,10 @@ function manuscriptPort(initial: CanonicalManuscript = original) {
         },
       };
     state.text = input.markdown;
-    state.revision = revision(state.next++, input.expectedRevisionId, input.markdown);
+    state.revision = {
+      ...revision(state.next++, input.expectedRevisionId, input.markdown),
+      saveReason: input.saveReason,
+    };
     const result: ManuscriptWriteResult = {
       resultId: id(state.next + 200),
       manuscriptChange: { kind: "committed", revision: state.revision },
@@ -159,8 +163,9 @@ function manuscriptPort(initial: CanonicalManuscript = original) {
         input: Parameters<FoundationPort["saveManuscript"]>[1],
       ): ReturnType<FoundationPort["saveManuscript"]> => call(commit(operationId, input)),
     ),
-    stageManuscriptPart: vi.fn(() =>
-      call({ ok: true as const, value: { accepted: true as const } }),
+    stageManuscriptPart: vi.fn(
+      (_operationId: string, _input: Parameters<FoundationPort["stageManuscriptPart"]>[1]) =>
+        call({ ok: true as const, value: { accepted: true as const } }),
     ),
     readManuscriptReceipt: vi.fn(
       ({
@@ -242,6 +247,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.useRealTimers();
   document.body.replaceChildren();
   for (const method of rangeMethods) {
     const descriptor = rangeOriginals[method] as PropertyDescriptor | undefined;
@@ -263,13 +269,13 @@ type ViewProps = Parameters<typeof ManuscriptView>[0];
 
 async function settle() {
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => realTimeout(resolve, 0));
   });
 }
 
-async function view(port: FoundationPort, props: Partial<ViewProps> = {}) {
+async function view(port: FoundationPort, props: Partial<ViewProps> = {}, target = root) {
   await act(async () =>
-    root.render(
+    target.render(
       h(
         "div",
         { className: "workspace-document-tabs" },
@@ -809,7 +815,11 @@ describe("manuscript editing and saving", () => {
     await press("Save");
     expect(port.saveManuscript).toHaveBeenCalledOnce();
     expect(footerStatus().textContent).toBe("The saved manuscript changed. Your edits are kept.");
-    expect(drafts.get(draftId)).toEqual({ base, document: edited("Conflicting sentence.") });
+    expect(drafts.get(draftId)).toEqual({
+      base,
+      document: edited("Conflicting sentence."),
+      retryManually: true,
+    });
     expect(button("Save")?.disabled).toBe(false);
     expect(button("Discard changes")?.disabled).toBe(false);
     expect(article().textContent).toContain("Conflicting sentence.");
@@ -826,7 +836,11 @@ describe("manuscript editing and saving", () => {
       "Could not paste this content. The original is still on the clipboard.",
     );
     expect(footerStatus().textContent).toBe("The saved manuscript changed. Your edits are kept.");
-    expect(drafts.get(draftId)).toEqual({ base, document: edited("Conflicting sentence.") });
+    expect(drafts.get(draftId)).toEqual({
+      base,
+      document: edited("Conflicting sentence."),
+      retryManually: true,
+    });
   });
 
   it("keeps the text after a refused save and holds a rejected bridge call as unconfirmed", async () => {
@@ -837,7 +851,11 @@ describe("manuscript editing and saving", () => {
     port.saveManuscript.mockImplementationOnce(() => call(failure("storage_failed")));
     await press("Save");
     expect(footerStatus().textContent).toBe("Could not save the manuscript.");
-    expect(drafts.get(draftId)).toEqual({ base, document: edited("Unsaved sentence.") });
+    expect(drafts.get(draftId)).toEqual({
+      base,
+      document: edited("Unsaved sentence."),
+      retryManually: true,
+    });
     expect(drafts.canDiscard).toBe(true);
     expect(button("Save")).toBeDefined();
 
@@ -995,7 +1013,7 @@ describe("manuscript editing and saving", () => {
 
     port.readManuscriptReceipt.mockImplementationOnce(() => call(failure("operation_conflict")));
     await press("Try again");
-    expect(drafts.get(draftId)).toEqual({ base, document });
+    expect(drafts.get(draftId)).toEqual({ base, document, retryManually: true });
     await press("Save");
     expect(port.saveManuscript.mock.calls[2]?.[0]).not.toBe(operationId);
     expect(footerStatus().textContent).toBe("Manuscript saved.");
@@ -1027,6 +1045,354 @@ describe("manuscript editing and saving", () => {
     expect(footerStatus().textContent).toBe("Saved");
     expect(document.activeElement).toBe(modeButton());
     expect(port.saveManuscript).not.toHaveBeenCalled();
+  });
+});
+
+describe("manuscript autosave", () => {
+  async function openEditor(foundation: FoundationPort) {
+    await view(foundation);
+    await press("Edit");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  }
+
+  async function tick(ms: number) {
+    await act(async () => vi.advanceTimersByTimeAsync(ms));
+  }
+
+  async function type(text: string, target = textbox()!) {
+    const input = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(input, "clipboardData", {
+      value: {
+        files: [],
+        types: ["text/plain"],
+        getData: (format: string) => (format === "text/plain" ? text : ""),
+      },
+    });
+    await act(async () => {
+      target.dispatchEvent(input);
+    });
+  }
+
+  async function composition(active: boolean) {
+    await act(async () => {
+      textbox()!.dispatchEvent(
+        new CompositionEvent(active ? "compositionstart" : "compositionend", { bubbles: true }),
+      );
+    });
+  }
+
+  it("groups a burst into one checked revision and leaves the editor and live status in place", async () => {
+    const { foundation, port, state } = manuscriptPort();
+    await openEditor(foundation);
+    await act(async () => textbox()!.focus());
+    const focused = textbox();
+    await type("First ");
+    await tick(800);
+    await type("Second ");
+    await tick(999);
+    expect(port.saveManuscript).not.toHaveBeenCalled();
+    await tick(1);
+
+    expect(port.saveManuscript).toHaveBeenCalledOnce();
+    expect(port.saveManuscript.mock.calls[0]![1]).toMatchObject({
+      ...scope,
+      draftId,
+      expectedRevisionId: id(500),
+      saveReason: "autosave",
+    });
+    expect(state.text).toContain("First Second");
+    expect(drafts.pending).toBe(false);
+    expect(document.activeElement).toBe(focused);
+    const liveStatus = footerStatus();
+    expect(liveStatus.textContent).toBe("Manuscript saved.");
+    await view(foundation, {
+      manuscript: { draftId, title: "Thesis", currentRevisionId: state.revision.revisionId },
+    });
+    await tick(2000);
+    expect(footerStatus()).toBe(liveStatus);
+    expect(liveStatus.textContent).toBe("Manuscript saved.");
+    expect(port.saveManuscript).toHaveBeenCalledOnce();
+  });
+
+  it("waits the full idle interval after IME commit even when the last document change was earlier", async () => {
+    const { foundation, port } = manuscriptPort();
+    await openEditor(foundation);
+    await type("Before ");
+    await tick(800);
+    await composition(true);
+    await tick(2200);
+    expect(port.saveManuscript).not.toHaveBeenCalled();
+    await composition(false);
+    await tick(999);
+    expect(port.saveManuscript).not.toHaveBeenCalled();
+    await tick(1);
+    expect(port.saveManuscript).toHaveBeenCalledOnce();
+  });
+
+  it.each([400, 1400])(
+    "saves one edit during a pending save after acknowledgement at %i ms",
+    async (delay) => {
+      const { foundation, port, commit, state } = manuscriptPort();
+      await openEditor(foundation);
+      const response = deferred<Outcome<ManuscriptWriteResult>>();
+      port.saveManuscript.mockImplementationOnce(() => ({ result: response.promise, cancel() {} }));
+      await type("First ");
+      await tick(1000);
+      await type("Second ");
+      await tick(delay);
+      expect(port.saveManuscript).toHaveBeenCalledOnce();
+      expect(drafts.get(draftId)?.document.title?.text).toContain("Second");
+      await act(async () => response.resolve(commit(...port.saveManuscript.mock.calls[0]!)));
+
+      if (delay < 1000) {
+        expect(port.saveManuscript).toHaveBeenCalledOnce();
+        expect(footerStatus().textContent).toBe("Unsaved changes");
+        expect(drafts.get(draftId)?.base.revision.revisionId).toBe(id(501));
+        await tick(999 - delay);
+        expect(port.saveManuscript).toHaveBeenCalledOnce();
+        await tick(1);
+      }
+      expect(port.saveManuscript).toHaveBeenCalledTimes(2);
+      expect(port.saveManuscript.mock.calls[1]![1].expectedRevisionId).toBe(id(501));
+      expect(state.text).toContain("First Second");
+      expect(drafts.pending).toBe(false);
+    },
+  );
+
+  it("keeps the competing window's editing buffer and stops its autosaves after a stale base", async () => {
+    const { foundation, port, state } = manuscriptPort();
+    const otherDrafts = new ManuscriptDrafts();
+    const otherContainer = document.createElement("div");
+    document.body.append(otherContainer);
+    const otherRoot = createRoot(otherContainer);
+    const otherProps = { drafts: otherDrafts, scope: { ...scope, subscriptionId: "window-2" } };
+    try {
+      await view(foundation, otherProps, otherRoot);
+      await act(async () =>
+        otherContainer
+          .querySelector<HTMLButtonElement>(".workspace-manuscript-actions button")!
+          .click(),
+      );
+      await openEditor(foundation);
+      await type("First window ");
+      await tick(400);
+      const otherEditor = otherContainer.querySelector<HTMLElement>("[role=textbox]")!;
+      await type("Second window ", otherEditor);
+      await tick(600);
+      await view(
+        foundation,
+        {
+          ...otherProps,
+          manuscript: { draftId, title: "Thesis", currentRevisionId: state.revision.revisionId },
+        },
+        otherRoot,
+      );
+      expect(otherEditor.textContent).toContain("Second window");
+      await tick(400);
+      const otherStatus = otherContainer.querySelector(
+        ".workspace-manuscript-footer [role=status]",
+      );
+      expect(otherStatus?.textContent).toBe("The saved manuscript changed. Your edits are kept.");
+      expect(port.saveManuscript.mock.calls.map(([, input]) => input.expectedRevisionId)).toEqual([
+        id(500),
+        id(500),
+      ]);
+      await type("Still here ", otherEditor);
+      await tick(3000);
+      expect(port.saveManuscript).toHaveBeenCalledTimes(2);
+      expect(otherEditor.textContent).toContain("Still here");
+      expect(otherDrafts.get(draftId)?.base.revision.revisionId).toBe(id(500));
+      expect(state.text).toContain("First window");
+    } finally {
+      await act(async () => otherRoot.unmount());
+      otherContainer.remove();
+    }
+  });
+
+  it("reconciles a lost acknowledgement against the original autosave before saving any newer text", async () => {
+    const { foundation, port, commit, state } = manuscriptPort();
+    await openEditor(foundation);
+    port.saveManuscript.mockImplementationOnce((operationId, input) => {
+      commit(operationId, input);
+      return call(failure("timeout"));
+    });
+    await type("Recovered ");
+    await tick(1000);
+    const [operationId, input] = port.saveManuscript.mock.calls[0]!;
+    expect(port.readManuscriptReceipt).toHaveBeenCalledExactlyOnceWith({
+      ...scope,
+      operationId,
+      intent: {
+        kind: "save",
+        draftId,
+        expectedRevisionId: id(500),
+        saveReason: "autosave",
+        contentSha256: sha(input.markdown as string),
+      },
+    });
+    expect(port.saveManuscript).toHaveBeenCalledOnce();
+    expect(state.revision.revisionId).toBe(id(501));
+    expect(drafts.pending).toBe(false);
+    expect(footerStatus().textContent).toBe("Manuscript saved.");
+  });
+
+  it("keeps one uncertain operation after automatic reconciliation also fails", async () => {
+    const { foundation, port } = manuscriptPort();
+    await openEditor(foundation);
+    port.saveManuscript.mockImplementationOnce(() => call(failure("timeout")));
+    port.readManuscriptReceipt.mockImplementationOnce(() => call(failure("timeout")));
+    await type("Unconfirmed ");
+    await tick(1000);
+    const [operationId, originalInput] = port.saveManuscript.mock.calls[0]!;
+    await type("Held ");
+    await tick(3000);
+    expect(port.saveManuscript).toHaveBeenCalledOnce();
+    expect(port.readManuscriptReceipt).toHaveBeenCalledOnce();
+    expect(drafts.get(draftId)?.request?.operationId).toBe(operationId);
+    expect(textbox()?.textContent).toContain("Held");
+    await press("Try again");
+    expect(port.saveManuscript).toHaveBeenNthCalledWith(2, operationId, originalInput);
+    expect(port.saveManuscript).toHaveBeenCalledTimes(3);
+    expect(port.saveManuscript.mock.calls[2]![1].expectedRevisionId).toBe(id(501));
+    expect(drafts.pending).toBe(false);
+  });
+
+  it("suspends a hidden tab and never dispatches an old deadline in a new subscription epoch", async () => {
+    const { foundation, port } = manuscriptPort();
+    await openEditor(foundation);
+    await type("Held ");
+    await tick(900);
+    await view(foundation, { visible: false });
+    await tick(1200);
+    expect(port.saveManuscript).not.toHaveBeenCalled();
+    await view(foundation);
+    expect(port.saveManuscript).toHaveBeenCalledOnce();
+    await type("Epoch ");
+
+    await view(foundation, { scope: undefined });
+    const nextScope = { ...scope, subscriptionId: "scope-2" };
+    await view(foundation, { scope: nextScope });
+    await tick(1200);
+    expect(port.saveManuscript).toHaveBeenCalledOnce();
+    expect(textbox()?.textContent).toContain("Epoch");
+    await type("Resumed ");
+    await tick(1000);
+    expect(port.saveManuscript).toHaveBeenCalledTimes(2);
+    expect(port.saveManuscript.mock.calls[1]![1]).toMatchObject(nextScope);
+  });
+
+  it("does not send a prepared autosave after a subscription changes while hashing", async () => {
+    const { foundation, port } = manuscriptPort();
+    await openEditor(foundation);
+    const digest = deferred<ArrayBuffer>();
+    vi.spyOn(crypto.subtle, "digest").mockImplementationOnce(() => digest.promise);
+    await type("Held ");
+    await tick(1000);
+    expect(drafts.isSaving(draftId)).toBe(true);
+    await view(foundation, { scope: { ...scope, subscriptionId: "scope-2" } });
+    await act(async () => digest.resolve(new ArrayBuffer(32)));
+    await tick(2000);
+    expect(port.saveManuscript).not.toHaveBeenCalled();
+    expect(drafts.get(draftId)?.document.title?.text).toContain("Held");
+  });
+
+  it("holds the buffer if the tab goes away while staging an autosave", async () => {
+    const { foundation, port } = manuscriptPort(edited("x".repeat(5000)));
+    await openEditor(foundation);
+    const staged = deferred<Outcome<{ accepted: true }>>();
+    port.stageManuscriptPart.mockImplementationOnce(() => ({
+      result: staged.promise,
+      cancel() {},
+    }));
+    await type("Held ");
+    await tick(1000);
+    expect(port.stageManuscriptPart).toHaveBeenCalledOnce();
+    await view(foundation, { visible: false });
+    await act(async () => staged.resolve({ ok: true, value: { accepted: true } }));
+    expect(port.stageManuscriptPart).toHaveBeenCalledOnce();
+    expect(port.saveManuscript).not.toHaveBeenCalled();
+    expect(drafts.get(draftId)?.request).toBeUndefined();
+    expect(drafts.get(draftId)?.document.title?.text).toContain("Held");
+  });
+
+  it("restarts the quiet interval when another edit supersedes multipart preparation", async () => {
+    const { foundation, port, commit, state } = manuscriptPort(edited("x".repeat(5000)));
+    await openEditor(foundation);
+    const staged = deferred<Outcome<{ accepted: true }>>();
+    port.stageManuscriptPart.mockImplementationOnce(() => ({
+      result: staged.promise,
+      cancel() {},
+    }));
+    port.saveManuscript.mockImplementation((operationId, input) => {
+      const markdown = port.stageManuscriptPart.mock.calls
+        .filter(([id]) => id === operationId)
+        .map(([, part]) => part.text)
+        .join("");
+      return call(commit(operationId, { ...input, markdown }));
+    });
+    await type("First ");
+    await tick(1000);
+    expect(port.stageManuscriptPart).toHaveBeenCalledOnce();
+    const [abandonedOperation] = port.stageManuscriptPart.mock.calls[0]!;
+    await type("Second ");
+    await act(async () => staged.resolve({ ok: true, value: { accepted: true } }));
+    await tick(999);
+    expect(port.saveManuscript).not.toHaveBeenCalled();
+    expect(port.readManuscriptReceipt).not.toHaveBeenCalled();
+    expect(drafts.get(draftId)?.document.title?.text).toContain("First Second");
+
+    await tick(1);
+    expect(port.saveManuscript).toHaveBeenCalledOnce();
+    expect(port.saveManuscript.mock.calls[0]![0]).not.toBe(abandonedOperation);
+    expect(state.text).toContain("First Second");
+    expect(drafts.pending).toBe(false);
+  });
+
+  it("keeps a late acknowledgement on its manuscript and does not dispatch its old deadline in a new epoch", async () => {
+    const { foundation, port, commit } = manuscriptPort();
+    await openEditor(foundation);
+    const response = deferred<Outcome<ManuscriptWriteResult>>();
+    port.saveManuscript.mockImplementationOnce(() => ({ result: response.promise, cancel() {} }));
+    await type("First ");
+    await tick(1000);
+    await type("Held ");
+    await view(foundation, { scope: { ...scope, subscriptionId: "scope-2" } });
+    await act(async () => response.resolve(commit(...port.saveManuscript.mock.calls[0]!)));
+    await tick(3000);
+    expect(port.saveManuscript).toHaveBeenCalledOnce();
+    expect(drafts.get(draftId)?.base.revision.revisionId).toBe(id(501));
+    expect(textbox()?.textContent).toContain("First Held");
+  });
+
+  it("adopts a newer revision after an empty composition has settled", async () => {
+    const { foundation, port, state } = manuscriptPort();
+    await openEditor(foundation);
+    await composition(true);
+    state.text = serialized({ ...original, title: { id: "sec_title", text: "Refreshed title" } });
+    state.revision = revision(501, id(500), state.text);
+    await view(foundation, {
+      manuscript: { draftId, title: "Thesis", currentRevisionId: id(501) },
+    });
+    expect(textbox()?.textContent).toContain("Care networks");
+    await composition(false);
+    await tick(999);
+    expect(textbox()?.textContent).toContain("Care networks");
+    await tick(1);
+    expect(textbox()?.textContent).toContain("Refreshed title");
+    expect(drafts.pending).toBe(false);
+    expect(port.saveManuscript).not.toHaveBeenCalled();
+  });
+
+  it("does not dispatch while resolving a pending close", async () => {
+    const { foundation, port } = manuscriptPort();
+    await openEditor(foundation);
+    await type("Held ");
+    await view(foundation, { autosavePaused: true });
+    await tick(2000);
+    expect(port.saveManuscript).not.toHaveBeenCalled();
+    await act(async () => onSaveForClose.mock.lastCall![0]());
+    expect(port.saveManuscript.mock.calls[0]![1].saveReason).toBe("manual");
+    expect(drafts.pending).toBe(false);
   });
 });
 

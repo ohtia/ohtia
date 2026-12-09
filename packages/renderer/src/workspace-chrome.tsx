@@ -1941,6 +1941,9 @@ export function WorkspaceChrome({
                                   onWriting={setWritingManuscript}
                                   onSaveForClose={setSaveForClose}
                                   locked={!!manuscriptLock}
+                                  autosavePaused={
+                                    !!(pendingClose || scopedClose || closingManuscript)
+                                  }
                                 />
                               ) : (
                                 <div className="workspace-manuscript">
