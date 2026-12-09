@@ -1,0 +1,70 @@
+diff --git a/lib/install.js b/lib/install.js
+--- a/lib/install.js
++++ b/lib/install.js
+@@ -203,19 +203,15 @@
+     // there can be file errors from tar if parallel installs
+     // are happening (not uncommon with multiple native modules) so
+     // extract the tarball to a temp directory first and then copy over
+-    const tarExtractDir = await fs.mkdtemp(path.join(os.tmpdir(), 'node-gyp-tmp-'))
+-
+-    try {
++    const installTempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'node-gyp-tmp-'))
++    const tarExtractDir = path.join(installTempDir, 'extract')
++
++    try {
++      await fs.mkdir(tarExtractDir)
+       if (shouldDownloadTarball) {
+-        if (tarPath) {
+-          await tar.extract({
+-            file: tarPath,
+-            strip: 1,
+-            filter: isValid,
+-            onwarn,
+-            cwd: tarExtractDir
+-          })
+-        } else {
++        let archivePath = tarPath
++        if (!archivePath) {
++          archivePath = path.join(installTempDir, 'headers.tar.gz')
+           try {
+             const res = await download(gyp, release.tarballUrl)
+
+@@ -231,12 +227,7 @@
+                 contentShasums[filename] = checksum
+                 log.verbose('content checksum', filename, checksum)
+               }),
+-              tar.extract({
+-                strip: 1,
+-                cwd: tarExtractDir,
+-                filter: isValid,
+-                onwarn
+-              })
++              createWriteStream(archivePath)
+             )
+           } catch (err) {
+           // something went wrong downloading the tarball?
+@@ -249,6 +240,15 @@
+           }
+         }
+
++        // Finish reading the download before tar 8 opens the archive.
++        await tar.extract({
++          file: archivePath,
++          strip: 1,
++          filter: isValid,
++          onwarn,
++          cwd: tarExtractDir
++        })
++
+         // invoked after the tarball has finished being extracted
+         if (extractErrors || extractCount === 0) {
+           throw new Error('There was a fatal problem while downloading/extracting the tarball')
+@@ -281,7 +281,7 @@
+     } finally {
+       try {
+         // try to cleanup temp dir
+-        await fs.rm(tarExtractDir, { recursive: true, maxRetries: 3 })
++        await fs.rm(installTempDir, { recursive: true, maxRetries: 3 })
+       } catch {
+         log.warn('failed to clean up temp tarball extract directory')
+       }
