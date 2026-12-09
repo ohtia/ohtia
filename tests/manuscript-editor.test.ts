@@ -49,6 +49,8 @@ let container: HTMLDivElement;
 let editor: ManuscriptEditor | undefined;
 let changes: CanonicalManuscript[];
 let validations: ManuscriptResult<string>[];
+let editFlags: boolean[];
+let compositions: boolean[];
 let refusals: ManuscriptClipboardRefusal[];
 let headings: (string | undefined)[];
 const restore: (() => void)[] = [];
@@ -74,6 +76,8 @@ beforeEach(() => {
   document.body.append(container);
   changes = [];
   validations = [];
+  editFlags = [];
+  compositions = [];
   refusals = [];
   headings = [];
 });
@@ -90,13 +94,18 @@ function mount(document: CanonicalManuscript, retired?: () => ReadonlySet<string
     container,
     document,
     label,
-    (next, result) => {
+    (next, result, edited) => {
       changes.push(next);
       validations.push(result);
+      editFlags.push(edited);
     },
     (heading) => headings.push(heading),
     retired,
-    { language: "ko-KR", onPasteRefused: (refusal) => refusals.push(refusal) },
+    {
+      language: "ko-KR",
+      onPasteRefused: (refusal) => refusals.push(refusal),
+      onCompositionChange: (active) => compositions.push(active),
+    },
   );
   return editor;
 }
@@ -538,6 +547,7 @@ describe("manuscript editor", () => {
     // A save acknowledged after an undo restored the paragraph retires its identity.
     retired.add(secondId);
     editor?.refreshIdentities();
+    expect(editFlags.at(-1)).toBe(false);
     const [first, second] = latest().paragraphs;
     expect(first).toEqual({ id: firstId, lines: [line("First")] });
     expect(second?.lines).toEqual([line("Second")]);
@@ -972,7 +982,7 @@ describe("manuscript editor", () => {
     expect(view.read().paragraphs).toEqual([paragraph(firstId, line("First한글"))]);
   });
 
-  it("keeps native commit keys available and exposes current working text", () => {
+  it("keeps native commit keys available and exposes current working text", async () => {
     const original = manuscript([paragraph(firstId, line("First"))]);
     const view = mount(original);
     caretAtEnd(firstId);
@@ -985,6 +995,8 @@ describe("manuscript editor", () => {
     expect(changes).toEqual([original]);
     surface().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
     expect(view.isComposing()).toBe(true);
+    surface().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    expect(compositions).toEqual([true]);
     expect(key("Enter").defaultPrevented).toBe(false);
     paste({ "text/plain": "Pending" });
     expect(refusals.at(-1)?.text).toBe("Pending");
@@ -1002,7 +1014,10 @@ describe("manuscript editor", () => {
     expect(view.isComposing()).toBe(true);
     surface().dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     expect(view.isComposing()).toBe(false);
+    await Promise.resolve();
+    expect(compositions).toEqual([true, false, true, false, true, false]);
     paste({ "text/plain": " again" });
+    expect(editFlags.at(-1)).toBe(true);
     expect(view.read().paragraphs).toEqual([paragraph(firstId, line("First text again"))]);
   });
 

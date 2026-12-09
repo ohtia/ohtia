@@ -315,10 +315,12 @@ export interface ManuscriptClipboardRefusal {
 interface ManuscriptEditorOptions {
   readonly language: string | null;
   readonly onPasteRefused?: (refusal: ManuscriptClipboardRefusal) => void;
+  readonly onCompositionChange?: (active: boolean) => void;
 }
 
 type ClipboardText = Omit<ManuscriptClipboardRefusal, "diagnostic">;
 const clipboardMeta = new PluginKey("manuscriptClipboard");
+const identityRefreshMeta = new PluginKey("manuscriptIdentityRefresh");
 
 function clipboardBlock(element: Element): EditorNode | null {
   const tag = element.localName;
@@ -673,7 +675,11 @@ export function mountManuscriptEditor(
   container: HTMLElement,
   document: CanonicalManuscript,
   label: string,
-  onChange: (document: CanonicalManuscript, result: ManuscriptResult<string>) => void,
+  onChange: (
+    document: CanonicalManuscript,
+    result: ManuscriptResult<string>,
+    edited: boolean,
+  ) => void,
   onHeading: (heading: string | undefined) => void,
   retired: () => ReadonlySet<string> = () => new Set(),
   options: ManuscriptEditorOptions = { language: null },
@@ -687,7 +693,20 @@ export function mountManuscriptEditor(
     });
   let pastePlain = false;
   let compositionBlurred = false;
+  let compositionActive = false;
+  function notifyComposition(active: boolean) {
+    if (compositionActive === active) return;
+    compositionActive = active;
+    options.onCompositionChange?.(active);
+  }
   const composing = (view: EditorView) => !compositionBlurred && view.composing;
+  const finishPointerComposition = (view: EditorView) => {
+    if (compositionActive)
+      queueMicrotask(() => {
+        if (!view.isDestroyed && !composing(view)) notifyComposition(false);
+      });
+    return false;
+  };
   const view = new EditorView(container, {
     state: stateFrom(document, plugins),
     clipboardTextSerializer: (slice) =>
@@ -724,12 +743,21 @@ export function mountManuscriptEditor(
       },
       compositionstart() {
         compositionBlurred = false;
+        notifyComposition(true);
         return false;
       },
+      compositionend() {
+        notifyComposition(false);
+        return false;
+      },
+      mousedown: finishPointerComposition,
+      touchstart: finishPointerComposition,
+      contextmenu: finishPointerComposition,
       blur() {
         pastePlain = false;
         // Some native input methods commit without a compositionend event when focus leaves.
         compositionBlurred = true;
+        notifyComposition(false);
         return false;
       },
       paste(view, event) {
@@ -755,7 +783,7 @@ export function mountManuscriptEditor(
         }
       }
       view.updateState(next);
-      if (working && result) onChange(working, result);
+      if (working && result) onChange(working, result, !transaction.getMeta(identityRefreshMeta));
       if (transaction.docChanged || transaction.selectionSet) onHeading(headingAtCursor(next));
     },
   });
@@ -791,7 +819,8 @@ export function mountManuscriptEditor(
     },
     refreshIdentities() {
       const repair = repairIdentities(view.state, retired());
-      if (repair) view.dispatch(repair.setMeta("addToHistory", false));
+      if (repair)
+        view.dispatch(repair.setMeta("addToHistory", false).setMeta(identityRefreshMeta, true));
     },
     focus() {
       view.focus();

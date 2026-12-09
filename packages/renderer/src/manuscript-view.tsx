@@ -20,6 +20,7 @@ import {
   type InterfaceLocale,
   type ManuscriptPage,
   type ManuscriptRevision,
+  type ManuscriptSaveReason,
   type ManuscriptSummary,
   type Outcome,
   type PortCall,
@@ -252,6 +253,7 @@ export interface ManuscriptWork {
   readonly base: ManuscriptContent;
   readonly document: CanonicalManuscript;
   readonly request?: SaveRequest;
+  readonly retryManually?: true;
 }
 
 /** Window-owned draft state shared with any view remounted for that document. */
@@ -329,12 +331,25 @@ async function manuscriptHash(text: string) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+const autosaveIdleMs = 1_000;
+const needsManuscriptReceipt = (code: string, reason: ManuscriptSaveReason) =>
+  (code === "cancelled" && reason === "autosave") ||
+  [
+    "uncertain",
+    "timeout",
+    "duplicate_request",
+    "disposed",
+    "service_unavailable",
+    "invalid_service_result",
+  ].includes(code);
+
 async function submitManuscript(
   port: FoundationPort,
   scope: Scope,
   request: SaveRequest,
   reconcile: boolean,
   isCurrent: () => boolean,
+  maySend?: () => boolean,
 ): Promise<Outcome<ManuscriptWriteResult>> {
   const { operationId, intent, text } = request;
   if (reconcile) {
@@ -368,6 +383,7 @@ async function submitManuscript(
         saveReason,
         markdown,
       }),
+    maySend,
   );
 }
 
@@ -391,6 +407,7 @@ export function ManuscriptView({
   onWriting,
   onSaveForClose,
   locked = false,
+  autosavePaused = false,
 }: {
   readonly locale: InterfaceLocale;
   readonly scope: Scope | undefined;
@@ -412,6 +429,7 @@ export function ManuscriptView({
   readonly onSaveForClose: (save: (() => Promise<boolean>) | undefined) => void;
   /** An ordinary quit is stopping services; editing and saving wait. */
   readonly locked?: boolean;
+  readonly autosavePaused?: boolean;
 }) {
   const [state, setState] = useState<ViewState>();
   const [attempt, setAttempt] = useState(0);
@@ -477,6 +495,7 @@ export function ManuscriptView({
           visible={visible && canPresent}
           blocked={!canPresent}
           {...{ onCommit, onOutline, jump, drafts, port, scope, onWriting, onSaveForClose, locked }}
+          autosavePaused={autosavePaused}
           onSaved={(next) => {
             setState((previous) =>
               previous?.content?.revision.revisionId === next.revision.parentRevisionId
@@ -513,6 +532,7 @@ function CommittedManuscript({
   onSaveForClose,
   onSaved,
   locked,
+  autosavePaused,
 }: {
   readonly content: ManuscriptContent;
   readonly label: string;
@@ -534,6 +554,7 @@ function CommittedManuscript({
   readonly onSaveForClose: (save: (() => Promise<boolean>) | undefined) => void;
   readonly onSaved: (content: ManuscriptContent) => void;
   readonly locked: boolean;
+  readonly autosavePaused: boolean;
 }) {
   const { revision } = content;
   const { draftId } = revision;
@@ -550,6 +571,18 @@ function CommittedManuscript({
       liveScope.current = undefined;
     };
   }, [scope]);
+  const autosaveScope = visible && !blocked && !locked && !autosavePaused ? scope : undefined;
+  const liveAutosave = useRef<Scope | undefined>(undefined);
+  const idle = useRef<{ scope: Scope; deadline: number } | undefined>(undefined);
+  const [composing, setComposing] = useState(false);
+  const composingNow = useRef(false);
+  const compositionQuietUntil = useRef(0);
+  useLayoutEffect(() => {
+    liveAutosave.current = autosaveScope;
+    return () => {
+      liveAutosave.current = undefined;
+    };
+  }, [autosaveScope]);
   const [pasteRefused, setPasteRefused] = useState(false);
   const [feedback, setFeedback] = useState<
     "invalid" | "failed" | "uncertain" | "conflict" | "saved"
@@ -566,6 +599,7 @@ function CommittedManuscript({
   const activeHeading = editing ? editingHeading : readingHeading;
   const blocks = useMemo(() => manuscriptBlocks(document), [document]);
   const current = useRef(content);
+  const editorBase = useRef(content);
   const known = useRef(new Set<string>());
   useLayoutEffect(() => {
     current.current = content;
@@ -583,14 +617,21 @@ function CommittedManuscript({
 
   function mount() {
     if (!editorHost.current || editor.current) return;
+    const pending = drafts.get(draftId);
+    editorBase.current = pending?.base ?? current.current;
     editor.current = mountManuscriptEditor(
       editorHost.current,
-      drafts.get(draftId)?.document ?? current.current.document,
+      pending?.document ?? editorBase.current.document,
       label,
-      (next, text) => {
+      (next, text, edited) => {
         setPasteRefused(false);
+        const origin = liveScope.current;
+        if (edited)
+          idle.current = origin
+            ? { scope: origin, deadline: performance.now() + autosaveIdleMs }
+            : undefined;
         const pending = drafts.get(draftId);
-        const base = pending?.base ?? current.current;
+        const base = pending?.base ?? editorBase.current;
         const saved = serializeManuscript(base.document, { draftId });
         // Text identical to its base is not pending work, e.g. after typing and deleting it again.
         // A save being prepared keeps its work so the newest text survives the save.
@@ -606,9 +647,9 @@ function CommittedManuscript({
           return;
         }
         change({
+          ...pending,
           base,
           document: next,
-          ...(pending?.request && { request: pending.request }),
         });
         setFeedback((previous) =>
           previous === "saved" || previous === "invalid" ? undefined : previous,
@@ -618,6 +659,18 @@ function CommittedManuscript({
       retired,
       {
         language: current.current.revision.language,
+        onCompositionChange: (active) => {
+          composingNow.current = active;
+          if (!active) {
+            compositionQuietUntil.current = performance.now() + autosaveIdleMs;
+            if (idle.current && idle.current.scope === liveScope.current)
+              idle.current = {
+                scope: idle.current.scope,
+                deadline: compositionQuietUntil.current,
+              };
+          }
+          setComposing(active);
+        },
         onPasteRefused: () => {
           setPasteRefused(true);
         },
@@ -680,8 +733,23 @@ function CommittedManuscript({
     [],
   );
   useLayoutEffect(() => {
-    if (!work) editor.current?.replace(content.document);
-  }, [content.document, work]);
+    if (work || composing || !editor.current) return;
+    const adoptContent = () => {
+      if (!composingNow.current && !drafts.get(draftId) && editor.current) {
+        editor.current.replace(content.document);
+        editorBase.current = content;
+      }
+    };
+    // Let native commit input reach the buffer before adopting a refreshed clean revision.
+    const waiting = compositionQuietUntil.current - performance.now();
+    if (waiting <= 0) adoptContent();
+    else {
+      const timer = setTimeout(adoptContent, Math.ceil(waiting));
+      return () => {
+        clearTimeout(timer);
+      };
+    }
+  }, [composing, content, draftId, drafts, work]);
   const hadWork = useRef(!!work);
   useLayoutEffect(() => {
     const removed = hadWork.current && !work;
@@ -783,17 +851,31 @@ function CommittedManuscript({
   });
 
   /** Drop a definitely failed request; text undone to its base during the save is no longer pending. */
-  function release({ base, document: working }: ManuscriptWork) {
+  function release(work: ManuscriptWork, retryManually = work.retryManually) {
+    const { base, document: working } = work;
     const text = serializeManuscript(working, { draftId });
     const saved = serializeManuscript(base.document, { draftId });
     change(
-      text.ok && saved.ok && text.value === saved.value ? undefined : { base, document: working },
+      text.ok && saved.ok && text.value === saved.value
+        ? undefined
+        : { base, document: working, ...(retryManually && { retryManually }) },
     );
   }
 
-  async function save() {
+  async function save(reason: ManuscriptSaveReason = "manual") {
     const previous = drafts.get(draftId);
-    if (!scope || blocked || locked || !previous || !drafts.startSave(draftId)) return false;
+    if (!scope || blocked || locked || !previous) return false;
+    const automatic = reason === "autosave";
+    const scheduled = idle.current;
+    const active = () => liveAutosave.current === scope && !composingNow.current;
+    const mayStart = () =>
+      active() &&
+      !!scheduled &&
+      scheduled.scope === scope &&
+      idle.current === scheduled &&
+      performance.now() >= scheduled.deadline;
+    if (automatic && (!mayStart() || previous.request || previous.retryManually)) return false;
+    if (!drafts.startSave(draftId)) return false;
     const isCurrent = () => liveScope.current === scope;
     setFeedback(undefined);
     let uncertain = previous.request;
@@ -817,18 +899,20 @@ function CommittedManuscript({
                 : location.kind === "title"
                   ? working.title?.id
                   : undefined;
-          if (editing) goToBlock(id, 0, false);
-          else {
-            restore.current = id ? { id, offset: 0 } : anchor();
-            setEditing(true);
+          if (!automatic) {
+            if (editing) goToBlock(id, 0, false);
+            else {
+              restore.current = id ? { id, offset: 0 } : anchor();
+              setEditing(true);
+            }
           }
           setFeedback("invalid");
           return false;
         }
         const contentSha256 = await manuscriptHash(serialized.value);
-        if (!isCurrent()) {
+        if (!(automatic ? mayStart() : isCurrent())) {
           release(drafts.get(draftId) ?? previous);
-          setFeedback("failed");
+          if (!automatic) setFeedback("failed");
           return false;
         }
         uncertain = {
@@ -837,40 +921,64 @@ function CommittedManuscript({
             kind: "save",
             draftId,
             expectedRevisionId: base.revision.revisionId,
-            saveReason: "manual",
+            saveReason: reason,
             contentSha256,
           },
           text: serialized.value,
         };
         change({ ...(drafts.get(draftId) ?? previous), request: uncertain });
       }
-      const result = await submitManuscript(port, scope, uncertain, !!previous.request, isCurrent);
+      let reconciling = !!previous.request;
+      const dispatchState = { stoppedBeforeSend: false };
+      const guardAutosave = () => {
+        const allowed = reconciling ? active() : mayStart();
+        if (!allowed) dispatchState.stoppedBeforeSend = true;
+        return allowed;
+      };
+      const request = uncertain;
+      const send = () =>
+        submitManuscript(
+          port,
+          scope,
+          request,
+          reconciling,
+          isCurrent,
+          automatic ? guardAutosave : undefined,
+        );
+      let result = await send();
+      // A local staging stop did not issue a save, so it has no outcome to reconcile.
+      if (
+        automatic &&
+        !dispatchState.stoppedBeforeSend &&
+        !result.ok &&
+        needsManuscriptReceipt(result.error.code, request.intent.saveReason) &&
+        active()
+      ) {
+        reconciling = true;
+        result = await send();
+      }
       const latest = drafts.get(draftId) ?? previous;
       if (!result.ok) {
-        const retryReceipt = [
-          "uncertain",
-          "timeout",
-          "duplicate_request",
-          "disposed",
-          "service_unavailable",
-          // A rejected bridge call has an unknown outcome, like the other controllers treat it.
-          "invalid_service_result",
-        ].includes(result.error.code);
+        if (dispatchState.stoppedBeforeSend) {
+          if (!reconciling) release(latest);
+          return false;
+        }
+        const retryReceipt = needsManuscriptReceipt(result.error.code, request.intent.saveReason);
         if (!retryReceipt) {
           // A conflicting receipt proves that this ID belongs to a different operation.
-          if (previous.request && result.error.code !== "operation_conflict")
+          if (reconciling && result.error.code !== "operation_conflict")
             change({ ...latest, request: { ...uncertain, receiptRefused: true } });
-          else release(latest);
+          else release(latest, true);
         }
         setFeedback(
-          retryReceipt || (previous.request && result.error.code !== "operation_conflict")
+          retryReceipt || (reconciling && result.error.code !== "operation_conflict")
             ? "uncertain"
             : "failed",
         );
         return false;
       }
       if (result.value.manuscriptChange.kind === "conflict") {
-        release(latest);
+        release(latest, true);
         setFeedback("conflict");
         return false;
       }
@@ -885,6 +993,7 @@ function CommittedManuscript({
       };
       if (latest.request?.operationId !== uncertain.operationId) return false;
       onSaved(saved);
+      editorBase.current = saved;
       const working = serializeManuscript(latest.document, { draftId });
       change(
         working.ok && working.value === uncertain.text
@@ -907,6 +1016,32 @@ function CommittedManuscript({
   useLayoutEffect(() => {
     latestSave.current = save;
   });
+  useLayoutEffect(() => {
+    const scheduled = idle.current;
+    if (
+      !autosaveScope ||
+      scheduled?.scope !== autosaveScope ||
+      !work ||
+      work.request ||
+      work.retryManually ||
+      saving ||
+      composing ||
+      (feedback && feedback !== "saved")
+    )
+      return;
+    const dispatch = () => {
+      if (idle.current === scheduled) void latestSave.current("autosave");
+    };
+    const waiting = scheduled.deadline - performance.now();
+    if (waiting <= 0) dispatch();
+    else {
+      const timer = setTimeout(dispatch, Math.ceil(waiting));
+      return () => {
+        clearTimeout(timer);
+      };
+    }
+  }, [autosaveScope, composing, feedback, saving, work]);
+
   const hasWork = !!work;
   useLayoutEffect(() => {
     if (!scope || blocked || !hasWork) return;

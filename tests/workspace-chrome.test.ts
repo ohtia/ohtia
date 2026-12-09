@@ -1478,12 +1478,15 @@ describe("workspace chrome manuscript close guard", () => {
       throw new Error("Command sender admission refused.");
     });
     await t.edit();
+    // Keep the draft pending while checking the lifecycle notification itself.
+    await act(async () => t.named("Navigator")!.click());
     await t.settle();
     expect(t.lifecycle.setManuscriptPending.mock.calls).toEqual([[false], [true]]);
     await act(async () => new Promise((resolve) => setTimeout(resolve, 1100)));
     expect(t.lifecycle.setManuscriptPending.mock.calls).toEqual([[false], [true], [true]]);
     await act(async () => new Promise((resolve) => setTimeout(resolve, 1100)));
     expect(t.lifecycle.setManuscriptPending).toHaveBeenCalledTimes(3);
+    expect(t.port.saveManuscript).not.toHaveBeenCalled();
     t.collectionSource.dispose();
   });
 

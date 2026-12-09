@@ -3,6 +3,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
+import { setTimeout as wait } from "node:timers/promises";
 import { _electron, expect } from "@playwright/test";
 import {
   developmentLaunch,
@@ -23,8 +24,9 @@ import { serializeManuscript } from "../packages/domain/dist/index.js";
 
 const [prepared, mode] = process.argv.slice(2);
 const demo = mode === "demo";
-if (!prepared || !path.isAbsolute(prepared))
-  throw new Error("Use an absolute runtime directory produced by desktop:prepare.");
+const nativeIME = mode === "--native-ime";
+if (!prepared || !path.isAbsolute(prepared) || (mode && !demo && !nativeIME))
+  throw new Error("Use an absolute desktop:prepare directory and optionally --native-ime or demo.");
 
 const attempt = shortTemporaryDirectory("ohtia-manuscript-tabs-");
 const root = prepareDevelopmentRoot(attempt);
@@ -40,7 +42,14 @@ async function start() {
   app = await _electron.launch({
     executablePath: launch.executable,
     args: [launch.app, ...launch.args],
-    env: { ...launch.env, OHTIA_RUNTIME_ACCEPTANCE: "1" },
+    env: {
+      ...launch.env,
+      OHTIA_RUNTIME_ACCEPTANCE: "1",
+      ...(nativeIME && process.env.GTK_IM_MODULE
+        ? { GTK_IM_MODULE: process.env.GTK_IM_MODULE }
+        : {}),
+      ...(nativeIME && process.env.IBUS_ADDRESS ? { IBUS_ADDRESS: process.env.IBUS_ADDRESS } : {}),
+    },
     chromiumSandbox: true,
     colorScheme: null,
     artifactsDir: attempt,
@@ -452,6 +461,10 @@ try {
       .evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
     expect(chapterSize).toBeGreaterThan(subsectionSize);
     await editor.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
+    // Hold the renderer clock during the explicit save, lock and close checks.
+    const clockStart = Date.now();
+    await page.clock.install({ time: clockStart });
+    await page.clock.pauseAt(clockStart + 60_000);
     await page.keyboard.insertText("## Resultados");
     await expect(row("Resultados")).toHaveCount(0);
     await page.keyboard.press("Enter");
@@ -622,6 +635,7 @@ try {
       .toBe(true);
     await invokeNativeMenu(app, "project.close");
     await expect(close.getByRole("button", { name: "Keep open" })).toBeFocused();
+    await page.clock.resume();
     await close.getByRole("button", { name: "Save and close" }).click();
     await expect(picker).toBeFocused();
     await expect(explorer.locator(".project-explorer-title")).toHaveCount(0);
@@ -633,11 +647,105 @@ try {
       revisionId: null,
     });
     expect(reopened.value.revision.revisionId).toBe(committed.value.revision.revisionId);
+
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 30_000);
+    await toolbar.getByRole("button", { name: "Edit", exact: true }).click();
+    await appendToTitle(" primera");
+    await page.clock.runFor(750);
+    await page.keyboard.insertText(" segunda");
+    await expect(editor.getByRole("heading", { level: 1 })).toContainText("primera segunda");
+    await page.clock.runFor(999);
+    const beforeIdle = await call("readManuscript", thesis.id, {
+      draftId: first.draftId,
+      revisionId: null,
+    });
+    expect(beforeIdle.value.revision.revisionId).toBe(committed.value.revision.revisionId);
+    await page.clock.runFor(1);
+    await expect(saveStatus).toHaveText("Manuscript saved.");
+    const grouped = await call("readManuscript", thesis.id, {
+      draftId: first.draftId,
+      revisionId: null,
+    });
+    expect(grouped.value.revision).toMatchObject({
+      parentRevisionId: committed.value.revision.revisionId,
+      saveReason: "autosave",
+      language: "ko-KR",
+    });
+    expect(grouped.value.markdown).toContain("primera segunda");
+    await page.clock.runFor(2000);
+    const stillGrouped = await call("readManuscript", thesis.id, {
+      draftId: first.draftId,
+      revisionId: null,
+    });
+    expect(stillGrouped.value.revision.revisionId).toBe(grouped.value.revision.revisionId);
+
+    await page.clock.resume();
+    if (nativeIME) {
+      await editor.getByRole("heading", { level: 1 }).click();
+      await editor.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
+      await editor.evaluate((target) => {
+        const status = target
+          .closest(".workspace-manuscript-view")
+          .querySelector("footer [role=status]");
+        const evidence = { active: false, endedAt: null, startedAt: [], confirmedAt: [] };
+        globalThis.autosaveIME = evidence;
+        target.addEventListener("compositionstart", () => {
+          evidence.active = true;
+        });
+        target.addEventListener("compositionend", () => {
+          evidence.active = false;
+          evidence.endedAt = performance.now();
+        });
+        let text = status.textContent;
+        new MutationObserver(() => {
+          if (text !== status.textContent) {
+            if (status.textContent === "Saving…") evidence.startedAt.push(performance.now());
+            if (status.textContent === "Manuscript saved.")
+              evidence.confirmedAt.push(performance.now());
+          }
+          text = status.textContent;
+        }).observe(status, { childList: true, characterData: true, subtree: true });
+      });
+      const ime = () => page.evaluate(() => globalThis.autosaveIME);
+      console.log(
+        "In the manuscript title, type 한글 with the native Korean IME and leave the last syllable composing.",
+      );
+      await expect.poll(async () => (await ime()).active, { timeout: 120_000 }).toBe(true);
+      await wait(1150);
+      expect((await ime()).active).toBe(true);
+      const during = await call("readManuscript", thesis.id, {
+        draftId: first.draftId,
+        revisionId: null,
+      });
+      expect(during.value.revision.revisionId).toBe(grouped.value.revision.revisionId);
+      expect(await ime()).toMatchObject({ startedAt: [], confirmedAt: [] });
+      console.log("Commit the native composition now.");
+      await expect.poll(async () => (await ime()).active, { timeout: 120_000 }).toBe(false);
+      await expect(editor.getByRole("heading", { level: 1 })).toContainText("한글");
+      await expect(saveStatus).toHaveText("Manuscript saved.");
+      const composed = await call("readManuscript", thesis.id, {
+        draftId: first.draftId,
+        revisionId: null,
+      });
+      expect(composed.value.revision).toMatchObject({
+        parentRevisionId: grouped.value.revision.revisionId,
+        saveReason: "autosave",
+        language: "ko-KR",
+      });
+      expect(composed.value.markdown).toContain("한글");
+      await wait(1150);
+      const timing = await ime();
+      expect(timing.startedAt).toHaveLength(1);
+      expect(timing.startedAt[0] - timing.endedAt).toBeGreaterThanOrEqual(1000);
+      expect(timing.confirmedAt).toHaveLength(1);
+      expect(timing.confirmedAt[0]).toBeGreaterThanOrEqual(timing.startedAt[0]);
+      console.log("Native Korean IME autosave timing and single confirmation:", timing);
+    }
     await selectProject(other);
     await expect(center).toBeHidden();
     await expect(row("Resultados")).toHaveCount(0);
     console.log(
-      "V09 passed for the toolbar, outline, mode switch, narrow reflow, conflict, receipt and pending close.",
+      "V09 passed for the toolbar, outline, mode switch, narrow reflow, conflict, receipt, pending close and grouped autosave.",
     );
   }
 } catch (error) {
