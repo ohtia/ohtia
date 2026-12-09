@@ -2,10 +2,6 @@
 type: EPIC
 title: "EPIC-004 — Thesis onboarding, project workspace, recovery and diagnostics"
 description: "Deliver thesis onboarding, initial local writing and workspace controls, with verified recovery and diagnostics."
-generated:
-  by: claude-code/claude-opus-5-5
-verified:
-  by: human:AdrianMastronardi
 tags: ["epic", "comp:app", "comp:desktop", "comp:storage", "comp:llm"]
 status: stable
 resource: https://github.com/ohtia/ohtia/issues/402
@@ -434,7 +430,7 @@ Record the revision persistence contract and limits in `docs/storage.md` and lin
 
 ### SPEC-004-021: Open the project manuscript in the workspace
 
-Show a single Manuscript entry for the selected, confirmed thesis in the project explorer. It opens the full current manuscript in the fixed Manuscript tab in the central document area. Show chapter headings beneath that entry and nest subheadings under their parent chapters. Disclosure controls collapse the outline and each heading with children without moving the document. Folded branches retain their state for the current manuscript. The toolbar shows the breadcrumb path from Manuscript to the current reading heading. Opening a segment lists headings at that level and below in document order, with text filtering and keyboard selection. Both controls navigate within the same document.[^breadcrumb-navigation] Navigator and Manuscript are distinct fixed tabs and Project memory retains its own tab. Keep the chat selection and unsent text throughout. Use project scope and real list/read output from STORY-004-001 and STORY-004-013. Use the exact revision language and revalidate the project, record and subscription on restoration.[^workspace][^design][^frontend][^data]
+Show a single Manuscript entry for the selected, confirmed thesis in the project explorer. It opens the full current manuscript in the Manuscript tab in the central document area. Show chapter headings beneath that entry and nest subheadings under their parent chapters. Disclosure controls collapse the outline and each heading with children without moving the document. Folded branches retain their state for the current manuscript. The toolbar shows the breadcrumb path from Manuscript to the current reading heading. Opening a segment lists headings at that level and below in document order, with text filtering and keyboard selection. Both controls navigate within the same document.[^breadcrumb-navigation] Navigator remains fixed. Manuscript and Project memory have their own tabs. The Manuscript tab stays beside Navigator and reopens from the explorer when closed. Keep the chat selection and unsent text throughout. Use project scope and real list/read output from STORY-004-001 and STORY-004-013. Use the exact revision language and revalidate the project, record and subscription on restoration.[^workspace][^design][^frontend][^data]
 
 Use the first retained manuscript in manuscript ID order when opening data that already has several records. Preserve all revisions in storage. When the project has no manuscript, show the empty view and allow creation through the existing checked operation with a stable per-project creation identity. Return to the same manuscript on repeated opens. Show loading, missing, failed and unavailable states and expose accepted retry controls. Presentation uses the actual mounted, visible manuscript independently of editing.[^workspace][^presentation][^data]
 
