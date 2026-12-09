@@ -3111,9 +3111,15 @@ it("retains only the revalidated project manuscript across scopes and renders th
   await mount(t);
   const workspace = container.querySelector(".workspace")!;
   const buttons = (scope: Element) => [...scope.querySelectorAll<HTMLButtonElement>("button")];
-  const manuscripts = () => {
-    const trigger = buttons(workspace).find((button) => button.textContent === "Manuscript")!;
-    return trigger.closest("li")!;
+  const manuscripts = () =>
+    workspace.querySelector('.manuscript-outline-root [data-heading="root"]')!.closest("li")!;
+  // The entry is named by the listed manuscript's saved label, or Manuscript before one is listed.
+  const openEntry = async () => {
+    const entry = manuscripts().querySelector<HTMLButtonElement>('[data-heading="root"]')!;
+    await act(async () => {
+      entry.focus();
+      entry.click();
+    });
   };
   const tab = (name: string) =>
     buttons(workspace).find(
@@ -3138,7 +3144,8 @@ it("retains only the revalidated project manuscript across scopes and renders th
     after: first.draftId,
     subscriptionId: "scope-1",
   });
-  await press(manuscripts(), "Manuscript");
+  expect(manuscripts().querySelector('[data-heading="root"]')?.textContent).toBe(first.title);
+  await openEntry();
   expect(surface().textContent).toContain("Could not open the manuscript.");
   expect(article()).toBeNull();
   await press(surface(), "Try again");
@@ -3146,7 +3153,8 @@ it("retains only the revalidated project manuscript across scopes and renders th
   expect(article()?.querySelector("h1")?.textContent).toBe("연구 제목");
   expect(article()?.querySelector("p br")).not.toBeNull();
   expect(article()?.querySelector("p")?.textContent).toBe("문단 하나새 줄 이어지는 줄");
-  expect(tab(first.title)).toBeUndefined();
+  expect(tab(first.title)?.getAttribute("aria-selected")).toBe("true");
+  expect(tab("Manuscript")).toBeUndefined();
   expect(tab(second.title)).toBeUndefined();
   expect(readManuscript.mock.calls.every(([input]) => input.draftId === first.draftId)).toBe(true);
   held = true;
@@ -3172,14 +3180,15 @@ it("retains only the revalidated project manuscript across scopes and renders th
   await act(async () =>
     stale.resolve({ ok: true, value: { projectId: a!, manuscripts: [first], next: null } }),
   );
+  // The stale page is ignored: the tab carries the current list's label, unselected.
   expect(tab(first.title)).toBeUndefined();
-  expect(tab(second.title)).toBeUndefined();
+  expect(tab(second.title)?.getAttribute("aria-selected")).toBe("false");
   expect(tab("Navigator")?.getAttribute("aria-selected")).toBe("true");
   expect(readManuscript.mock.calls.every(([input]) => input.projectId === a)).toBe(true);
   width = 600;
   await act(async () => resize.forEach((observe) => observe()));
   await press(workspace, message("en-US", "workspace.contents"));
-  await press(manuscripts(), "Manuscript");
+  await openEntry();
   expect(surface().hasAttribute("hidden")).toBe(false);
   expect(surface().textContent).toContain("This manuscript has no text yet.");
   const retained = article();

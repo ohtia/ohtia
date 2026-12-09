@@ -472,6 +472,7 @@ export function ManuscriptView({
       {content && (
         <CommittedManuscript
           content={content}
+          label={manuscript.title}
           locale={locale}
           visible={visible && canPresent}
           blocked={!canPresent}
@@ -498,6 +499,7 @@ function manuscriptViewport(content: HTMLDivElement | null) {
 
 function CommittedManuscript({
   content,
+  label,
   locale,
   visible,
   blocked,
@@ -513,6 +515,7 @@ function CommittedManuscript({
   locked,
 }: {
   readonly content: ManuscriptContent;
+  readonly label: string;
   readonly locale: InterfaceLocale;
   readonly visible: boolean;
   readonly blocked: boolean;
@@ -583,7 +586,7 @@ function CommittedManuscript({
     editor.current = mountManuscriptEditor(
       editorHost.current,
       drafts.get(draftId)?.document ?? current.current.document,
-      message(locale, "manuscript.collection"),
+      label,
       (next, text) => {
         setPasteRefused(false);
         const pending = drafts.get(draftId);
@@ -758,7 +761,8 @@ function CommittedManuscript({
         }
       }
       setReadingHeading(heading);
-      if (focusHeading) element?.focus({ preventScroll: true });
+      // A jump without a heading, such as opening a new manuscript, focuses the document surface.
+      if (focusHeading) (element ?? article.current)?.focus({ preventScroll: true });
     }
     return true;
   }
@@ -924,14 +928,10 @@ function CommittedManuscript({
           : message(locale, feedback === "saved" ? "manuscript.saved" : "saved");
 
   return (
-    <section
-      className="workspace-manuscript-view"
-      inert={blocked}
-      aria-label={message(locale, "manuscript.collection")}
-      ref={section}
-    >
+    <section className="workspace-manuscript-view" inert={blocked} aria-label={label} ref={section}>
       <header className="workspace-manuscript-toolbar">
         <ManuscriptBreadcrumbs
+          label={label}
           headings={sections}
           current={activeHeading}
           locale={locale}
@@ -988,6 +988,7 @@ function CommittedManuscript({
       <div className="workspace-panel-scroll" ref={scroll} onScroll={followReading}>
         <article
           ref={article}
+          tabIndex={-1}
           className="workspace-manuscript"
           lang={revision.language ?? ""}
           dir="auto"

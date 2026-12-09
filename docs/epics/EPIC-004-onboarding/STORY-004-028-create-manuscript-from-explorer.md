@@ -2,10 +2,6 @@
 type: Story
 title: "STORY-004-028 — Create a manuscript from the project explorer"
 description: "Create the project manuscript with a named first revision and open its central view."
-generated:
-  by: claude-code/claude-opus-5-5
-verified:
-  by: human:AdrianMastronardi
 tags: ["story", "comp:app", "comp:storage"]
 status: stable
 resource: https://github.com/ohtia/ohtia/issues/430
@@ -27,8 +23,8 @@ Create the project manuscript with a named first revision and open its central v
 
 ## Tasks
 
-- [ ] Expose New manuscript in the Manuscript entry with the localized default name.
-- [ ] Before integration, verify STORY-004-014 supplies the actual collection and read-only open contract with scope tests. Isolated work can proceed against this contract after coverage approval.
+- [ ] Expose Create manuscript in the Manuscript entry with the suggested name defined in SPEC-004-037.
+- [ ] Before integration, verify STORY-004-014 supplies the fixed Manuscript tab and read-only open contract with scope tests. Isolated work can proceed against this contract after coverage approval.
 - [ ] Before integration, verify STORY-004-013 supplies atomic named creation and replay with verified first-revision invariants. Isolated work can proceed against this contract after coverage approval.
 - [ ] Issue the checked create command and open the tab only for a matching receipt. Document the action and the workspace label.
 

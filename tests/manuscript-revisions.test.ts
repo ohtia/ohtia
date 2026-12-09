@@ -385,6 +385,57 @@ describe("file-backed manuscript revisions", () => {
     }
   });
 
+  it("creates one labelled header-only manuscript under its stable identity after a refused name", async () => {
+    const f = storageFixture();
+    await f.store.open();
+    const projectId = await project(f, "named", "en");
+    const operationId = `primary-manuscript-${projectId}`;
+    const intent = (title: string) => ({ kind: "create" as const, title });
+    expect(await f.store.executeResearchCommand(create(projectId, operationId, "   "))).toEqual(
+      failure("name_invalid"),
+    );
+    // A refused name leaves no receipt, so the same identity can carry a corrected name.
+    expect(
+      successful(
+        await read(f, "manuscript.receipt", { projectId, operationId, intent: intent("   ") }),
+      ).receipt,
+    ).toBeNull();
+    const created = successful(
+      await f.store.executeResearchCommand(create(projectId, operationId, "  Field notes  ")),
+    );
+    const revision = created.manuscriptChange!.revision;
+    expect(revision).toMatchObject({
+      saveReason: "initial",
+      parentRevisionId: null,
+      language: "en",
+    });
+    const listed = successful(await read(f, "manuscript.list", { projectId, after: null }));
+    expect(listed.manuscripts).toEqual([
+      { draftId: revision.draftId, title: "Field notes", currentRevisionId: revision.revisionId },
+    ]);
+    const opened = successful(
+      await read(f, "manuscript.read", { projectId, draftId: revision.draftId, revisionId: null }),
+    );
+    const markdown = opened.markdown;
+    expect(typeof markdown).toBe("string");
+    expect(markdown).not.toContain("Field notes");
+    expect(markdown).not.toContain(":::");
+    const replayed = successful(
+      await read(f, "manuscript.receipt", {
+        projectId,
+        operationId,
+        intent: intent("  Field notes  "),
+      }),
+    );
+    expect(replayed.receipt).toEqual(created);
+    expect(
+      await read(f, "manuscript.receipt", { projectId, operationId, intent: intent("Other") }),
+    ).toEqual(failure("operation_conflict"));
+    expect(
+      successful(await read(f, "manuscript.list", { projectId, after: null })).manuscripts,
+    ).toHaveLength(1);
+  });
+
   it("paginates an owned collection and correlates exact revision messages at the port", async () => {
     const f = storageFixture();
     await f.store.open();

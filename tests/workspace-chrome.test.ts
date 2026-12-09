@@ -881,7 +881,7 @@ it("opens one manuscript surface without exposing extra records as tabs", async 
   const surface = () => container.querySelector(".workspace-manuscript-surface");
   await show(projectId);
   await click("Project memory");
-  await click("Manuscript");
+  await click("Working manuscript");
   expect(surface()?.hasAttribute("hidden")).toBe(false);
   expect(manuscriptPort.readManuscript).toHaveBeenCalledWith({
     projectId,
@@ -891,12 +891,12 @@ it("opens one manuscript surface without exposing extra records as tabs", async 
   });
   expect(container.textContent).not.toContain("Reference manuscript");
   expect([...container.querySelectorAll("[role=tab]")].map((button) => button.textContent)).toEqual(
-    ["Navigator", "Manuscript", "Project memory"],
+    ["Navigator", "Working manuscript", "Project memory"],
   );
   const manuscriptTab = container.querySelector<HTMLButtonElement>(
     '[role="tab"][aria-selected="true"]',
   );
-  expect(manuscriptTab?.textContent).toBe("Manuscript");
+  expect(manuscriptTab?.textContent).toBe("Working manuscript");
   expect(manuscriptTab?.getAttribute("aria-controls")).toBe(surface()?.id);
   await key(manuscriptTab as HTMLButtonElement, "ArrowLeft");
   const navigator = container.querySelector<HTMLButtonElement>('[role="tablist"] [role="tab"]');
@@ -946,7 +946,7 @@ it("orders the explorer and folds or reveals the manuscript index without moving
     rows: [
       {
         draftId: "019a8000-0000-7000-8000-000000000261",
-        title: "Thesis",
+        title: "Working manuscript",
         currentRevisionId: "019a8000-0000-7000-8000-000000000262",
       },
     ],
@@ -990,7 +990,7 @@ it("orders the explorer and folds or reveals the manuscript index without moving
     const explorer = container.querySelector<HTMLElement>(".project-explorer")!;
     const [main, materials] = [...explorer.querySelectorAll<HTMLElement>(":scope > ul")];
     expect([...main!.children].map((item) => item.firstElementChild?.textContent)).toEqual([
-      "Manuscript",
+      "Working manuscript",
       "Project memory",
     ]);
     expect(materials!.classList.contains("project-explorer-materials")).toBe(true);
@@ -1004,10 +1004,10 @@ it("orders the explorer and folds or reveals the manuscript index without moving
         (button) => button.getAttribute("aria-label") ?? button.textContent,
       ),
     ).toEqual([
-      "Manuscript",
+      "Working manuscript",
       "Show current position",
       "Fold all",
-      "Toggle the outline for Manuscript",
+      "Toggle the outline for Working manuscript",
     ]);
     const heading = (text: string) =>
       [...explorer.querySelectorAll<HTMLButtonElement>(".manuscript-outline-heading")].find(
@@ -1030,16 +1030,16 @@ it("orders the explorer and folds or reveals the manuscript index without moving
     expect(
       ["Framework", "Care economy", "Method"].map((text) => disclosure(text).ariaExpanded),
     ).toEqual(["false", "false", "false"]);
-    expect(disclosure("Manuscript").getAttribute("aria-expanded")).toBe("true");
+    expect(disclosure("Working manuscript").getAttribute("aria-expanded")).toBe("true");
     expect(heading("Care economy").closest("[hidden]")).not.toBeNull();
     expect(current()).toBe("Framework");
 
-    await act(async () => disclosure("Manuscript").click());
-    expect(current()).toBe("Manuscript");
+    await act(async () => disclosure("Working manuscript").click());
+    expect(current()).toBe("Working manuscript");
     await act(async () =>
       rootRow.querySelector<HTMLButtonElement>('[aria-label="Show current position"]')!.click(),
     );
-    expect(disclosure("Manuscript").getAttribute("aria-expanded")).toBe("true");
+    expect(disclosure("Working manuscript").getAttribute("aria-expanded")).toBe("true");
     expect(
       ["Framework", "Care economy", "Method"].map((text) => disclosure(text).ariaExpanded),
     ).toEqual(["true", "true", "false"]);
@@ -1136,6 +1136,7 @@ describe("workspace chrome manuscript close guard", () => {
     };
     const state = { text: source, revision: revision(500, null, source), next: 501 };
     let exists = !options.empty;
+    let listedTitle = "Working manuscript";
     const port = {
       listManuscripts: vi.fn(() =>
         call({
@@ -1143,7 +1144,7 @@ describe("workspace chrome manuscript close guard", () => {
           value: {
             projectId,
             manuscripts: exists
-              ? [{ draftId, title: "Thesis", currentRevisionId: state.revision.revisionId }]
+              ? [{ draftId, title: listedTitle, currentRevisionId: state.revision.revisionId }]
               : [],
             next: null,
           },
@@ -1169,8 +1170,9 @@ describe("workspace chrome manuscript close guard", () => {
       readManuscriptReceipt: vi.fn(),
       readManuscriptPart: vi.fn(),
       createManuscript: vi.fn(
-        (_operationId: string, _input: Parameters<FoundationPort["createManuscript"]>[1]) => {
+        (_operationId: string, input: Parameters<FoundationPort["createManuscript"]>[1]) => {
           exists = true;
+          listedTitle = input.title;
           return call<ManuscriptWriteResult>({
             ok: true,
             value: {
@@ -1220,16 +1222,32 @@ describe("workspace chrome manuscript close guard", () => {
     let current = true;
     const lease = { projectId, isCurrent: () => current };
     const guard = new PendingProjectWork(() => (current ? lease : undefined));
+    const renderOptions = {
+      collections,
+      manuscriptPort: port as unknown as FoundationPort,
+      manuscriptLifecycle: lifecycle,
+    };
+    const selectedOptions = {
+      projectScope: projectId,
+      project,
+      manuscriptProject: { guard, lease },
+    };
     const showProject = (selected: boolean) =>
       render(settings.preferences, {
-        ...(selected
-          ? { projectScope: projectId, project, manuscriptProject: { guard, lease } }
-          : {}),
-        collections,
-        manuscriptPort: port as unknown as FoundationPort,
-        manuscriptLifecycle: lifecycle,
+        ...renderOptions,
+        ...(selected ? selectedOptions : {}),
       });
     await showProject(true);
+    const rerender = (extra: Partial<Parameters<typeof WorkspaceChrome>[0]>) =>
+      render(settings.preferences, {
+        ...renderOptions,
+        ...selectedOptions,
+        manuscriptProject:
+          extra.projectScope && extra.projectScope !== projectId
+            ? undefined
+            : selectedOptions.manuscriptProject,
+        ...extra,
+      });
     const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
     const buttons = () => [...container.querySelectorAll<HTMLButtonElement>("button")];
     const named = (name: string, scope: ParentNode = container) =>
@@ -1238,7 +1256,9 @@ describe("workspace chrome manuscript close guard", () => {
       );
     async function open() {
       const tab = buttons().find(
-        (node) => node.getAttribute("role") === "tab" && node.textContent === "Manuscript",
+        (node) =>
+          node.getAttribute("role") === "tab" &&
+          (node.textContent === "Working manuscript" || node.textContent === "Manuscript"),
       )!;
       await act(async () => tab.click());
       await settle();
@@ -1288,6 +1308,7 @@ describe("workspace chrome manuscript close guard", () => {
         current = false;
         guard.revokeSelection();
       },
+      rerender,
       collectionSource,
     };
   }
@@ -1316,7 +1337,7 @@ describe("workspace chrome manuscript close guard", () => {
     expect(t.port.saveManuscript).not.toHaveBeenCalled();
 
     await act(async () =>
-      t.named("Manuscript", container.querySelector(".project-explorer")!)!.click(),
+      t.named("Working manuscript", container.querySelector(".project-explorer")!)!.click(),
     );
     expect(tab()?.getAttribute("aria-selected")).toBe("true");
     expect(container.querySelector("article.workspace-manuscript")?.textContent).toContain(
@@ -1330,7 +1351,7 @@ describe("workspace chrome manuscript close guard", () => {
     await t.lock({ locked: false });
 
     await act(async () => t.named("Navigator")!.click());
-    await act(async () => button("Close Manuscript").click());
+    await act(async () => button("Close Working manuscript").click());
     expect(tab()).toBeNull();
     expect(t.named("Navigator")?.getAttribute("aria-selected")).toBe("true");
     expect(t.dialog()).toBeNull();
@@ -1402,7 +1423,7 @@ describe("workspace chrome manuscript close guard", () => {
           detach = t.evaluateDetach();
         });
       } else {
-        await act(async () => button("Close Manuscript").click());
+        await act(async () => button("Close Working manuscript").click());
       }
       expect(t.named("Save and close", t.dialog()!)?.disabled).toBe(true);
       await act(async () => acknowledgement.resolve());
@@ -1410,7 +1431,7 @@ describe("workspace chrome manuscript close guard", () => {
       expect(t.dialog()).toBeNull();
       expect(t.unload()).toBe(false);
       if (target === "project") expect(await detach).toMatchObject({ status: "safe_to_detach" });
-      else expect(button("Close Manuscript")).toBeNull();
+      else expect(button("Close Working manuscript")).toBeNull();
       t.collectionSource.dispose();
     },
   );
@@ -1830,36 +1851,304 @@ describe("workspace chrome manuscript close guard", () => {
     t.collectionSource.dispose();
   });
 
-  it("creates the primary manuscript after reporting a failed creation", async () => {
+  const typeName = async (input: HTMLInputElement, value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+
+  it("suggests the project's current title, falling back when it has none", async () => {
     const t = await manuscriptChrome({ empty: true });
-    await t.open();
-    expect(container.textContent).toContain("No manuscripts yet.");
-    t.port.createManuscript.mockImplementationOnce(() => call(failure("storage_failed")));
-    await act(async () => t.named("Create manuscript")!.click());
     await t.settle();
-    expect(container.textContent).toContain("Could not create the manuscript.");
-    expect(t.port.createManuscript).toHaveBeenCalledWith(`primary-manuscript-${projectId}`, {
+    const item = () => container.querySelector(".manuscript-outline-root")!.closest("li")!;
+    const suggested = async () => {
+      await act(async () => t.named("Create manuscript", item())!.click());
+      const value = t.dialog()!.querySelector("input")!.value;
+      await act(async () => t.named("Cancel", t.dialog()!)!.click());
+      return value;
+    };
+    await t.rerender({ project: { ...project, title: "Renamed thesis" } });
+    expect(await suggested()).toBe("Renamed thesis");
+    await t.rerender({ project: { ...project, title: null } });
+    expect(await suggested()).toBe("Untitled manuscript");
+    // Keep a line break visible as a word boundary, even if the project is renamed before submit.
+    await t.rerender({ project: { ...project, title: "Opened\ntitle" } });
+    await act(async () => t.named("Create manuscript", item())!.click());
+    await t.rerender({ project: { ...project, title: "Later title" } });
+    expect(t.dialog()!.querySelector("input")!.value).toBe("Opened title");
+    await act(async () => t.named("Create", t.dialog()!)!.click());
+    await t.settle();
+    expect(t.port.createManuscript.mock.calls[0]![1]).toMatchObject({ title: "Opened title" });
+    t.collectionSource.dispose();
+  });
+
+  it("names a manuscript in a dialog, keeps the typed name after a refusal and opens it", async () => {
+    const t = await manuscriptChrome({ empty: true });
+    await t.settle();
+    const item = container.querySelector(".manuscript-outline-root")!.closest("li")!;
+    expect(item.textContent).toContain("No manuscripts yet.");
+    const trigger = t.named("Create manuscript", item)!;
+    await act(async () => trigger.focus());
+    await act(async () => trigger.click());
+    const input = () => t.dialog()!.querySelector("input")!;
+    expect(t.dialog()?.querySelector("h2")?.textContent).toBe("Create manuscript");
+    expect(t.dialog()?.querySelector("label")?.textContent).toBe("Manuscript name");
+    expect(input().value).toBe("Thesis");
+    expect(input().getAttribute("lang")).toBe("en-US");
+    expect(document.activeElement).toBe(input());
+    await act(async () => t.named("Cancel", t.dialog()!)!.click());
+    expect(t.dialog()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(t.port.createManuscript).not.toHaveBeenCalled();
+
+    await act(async () => trigger.click());
+    await typeName(input(), "   ");
+    await act(async () => t.named("Create", t.dialog()!)!.click());
+    expect(t.dialog()?.textContent).toContain("Enter a name of 1 to 200 characters.");
+    expect(input().getAttribute("aria-invalid")).toBe("true");
+    expect(t.port.createManuscript).not.toHaveBeenCalled();
+    await typeName(input(), "x".repeat(201));
+    await act(async () => t.named("Create", t.dialog()!)!.click());
+    expect(t.port.createManuscript).not.toHaveBeenCalled();
+
+    await typeName(input(), "  Field notes  ");
+    expect(t.dialog()?.textContent).not.toContain("Enter a name");
+    t.port.createManuscript.mockImplementationOnce(() => call(failure("storage_failed")));
+    await act(async () => t.named("Create", t.dialog()!)!.click());
+    await t.settle();
+    expect(t.dialog()?.textContent).toContain("Could not create the manuscript.");
+    expect(input().value).toBe("  Field notes  ");
+    expect(input().readOnly).toBe(false);
+    await act(async () => t.named("Cancel", t.dialog()!)!.click());
+    await act(async () => trigger.click());
+    expect(input().value).toBe("  Field notes  ");
+
+    await act(async () => t.named("Create", t.dialog()!)!.click());
+    await t.settle();
+    await t.settle();
+    expect(t.port.createManuscript).toHaveBeenLastCalledWith(`primary-manuscript-${projectId}`, {
       projectId,
       subscriptionId: "scope-1",
-      title: "Thesis",
+      title: "Field notes",
     });
-    t.port.createManuscript.mockImplementationOnce(() => ({
-      result: Promise.reject(new Error("bridge closed")),
-      cancel() {},
-    }));
-    await act(async () => t.named("Create manuscript")!.click());
-    await t.settle();
-    expect(container.textContent).toContain("Could not create the manuscript.");
-    await act(async () => t.named("Create manuscript")!.click());
-    await t.settle();
-    expect(t.port.createManuscript).toHaveBeenCalledTimes(3);
-    expect(container.textContent).not.toContain("Could not create the manuscript.");
+    expect(t.dialog()).toBeNull();
+    const selected = container.querySelector<HTMLElement>("[role=tab][aria-selected=true]");
+    expect(selected?.textContent).toBe("Field notes");
+    expect(document.activeElement).toBe(container.querySelector("article.workspace-manuscript"));
+    expect(container.querySelector(".manuscript-outline-root button")?.textContent).toBe(
+      "Field notes",
+    );
     expect(container.querySelector("article.workspace-manuscript h1")?.textContent).toBe(
       "Care networks",
     );
+    expect(t.named("Create manuscript")).toBeUndefined();
+
+    // A round trip through another project does not replay the creation's focus request.
+    await t.rerender({ projectScope: "019a8000-0000-7000-8000-000000000279" });
+    expect(container.querySelector("article.workspace-manuscript")).toBeNull();
+    await t.rerender({ projectScope: projectId });
+    await t.settle();
+    const tab = Array.from(container.querySelectorAll<HTMLElement>("[role=tab]")).find(
+      (candidate) => candidate.textContent === "Field notes",
+    )!;
+    await act(async () => tab.focus());
+    await act(async () => tab.click());
+    await t.settle();
     expect(container.querySelector("[role=tab][aria-selected=true]")?.textContent).toBe(
-      "Manuscript",
+      "Field notes",
     );
+    expect(document.activeElement).not.toBe(
+      container.querySelector("article.workspace-manuscript"),
+    );
+    t.collectionSource.dispose();
+  });
+
+  it("locks the name while a creation is unconfirmed and unlocks it once the receipt shows none", async () => {
+    const t = await manuscriptChrome({ empty: true });
+    await t.settle();
+    const create = t.port.createManuscript.getMockImplementation()!;
+    await t.open();
+    const trigger = t.named(
+      "Create manuscript",
+      container.querySelector(".workspace-manuscript")!,
+    )!;
+    await act(async () => trigger.click());
+    const input = () => t.dialog()!.querySelector("input")!;
+    await typeName(input(), "Draft A");
+    t.port.createManuscript.mockImplementationOnce(() => call(failure("uncertain")));
+    t.port.readManuscriptReceipt.mockImplementationOnce(() => call(failure("service_unavailable")));
+    await act(async () => t.named("Create", t.dialog()!)!.click());
+    await t.settle();
+    expect(t.port.readManuscriptReceipt).toHaveBeenLastCalledWith({
+      projectId,
+      subscriptionId: "scope-1",
+      operationId: `primary-manuscript-${projectId}`,
+      intent: { kind: "create", title: "Draft A" },
+    });
+    expect(t.dialog()?.textContent).toContain(
+      "Ohtia could not confirm that the manuscript was created.",
+    );
+    expect(input().readOnly).toBe(true);
+    await typeName(input(), "Draft B");
+    expect(input().value).toBe("Draft A");
+    await act(async () => t.named("Cancel", t.dialog()!)!.click());
+    await act(async () => trigger.click());
+    expect(input().value).toBe("Draft A");
+    expect(input().readOnly).toBe(true);
+
+    t.port.readManuscriptReceipt.mockImplementationOnce(() =>
+      call({ ok: true as const, value: { projectId, operationId: "x", receipt: null } }),
+    );
+    await act(async () => t.named("Check", t.dialog()!)!.click());
+    await t.settle();
+    expect(t.dialog()?.textContent).toContain("The manuscript was not created.");
+    expect(input().readOnly).toBe(false);
+    await typeName(input(), "Draft B");
+
+    // The second attempt commits, but its acknowledgement is lost: the receipt confirms it.
+    t.port.createManuscript.mockImplementationOnce((id, payload) => {
+      void create(id, payload);
+      return call(failure("timeout"));
+    });
+    const receipt = {
+      resultId: "019a8000-0000-7000-8000-000000000998",
+      manuscriptChange: { kind: "committed" as const, revision: t.state.revision },
+    };
+    t.port.readManuscriptReceipt.mockImplementationOnce(() =>
+      call({ ok: true as const, value: { projectId, operationId: "x", receipt } }),
+    );
+    await act(async () => t.named("Create", t.dialog()!)!.click());
+    await t.settle();
+    await t.settle();
+    expect(t.port.createManuscript).toHaveBeenCalledTimes(2);
+    expect(t.port.createManuscript.mock.calls.map((entry) => entry[1].title)).toEqual([
+      "Draft A",
+      "Draft B",
+    ]);
+    expect(t.dialog()).toBeNull();
+    expect(container.querySelector("[role=tab][aria-selected=true]")?.textContent).toBe("Draft B");
+    t.collectionSource.dispose();
+  });
+
+  it("keeps a manuscript created after a project switch in its project without opening it", async () => {
+    const t = await manuscriptChrome({ empty: true });
+    await t.settle();
+    const item = container.querySelector(".manuscript-outline-root")!.closest("li")!;
+    await act(async () => t.named("Create manuscript", item)!.click());
+    let finish: (() => void) | undefined;
+    const create = t.port.createManuscript.getMockImplementation()!;
+    t.port.createManuscript.mockImplementationOnce((id, payload) => ({
+      result: new Promise((resolve) => {
+        finish = () => {
+          resolve(create(id, payload).result);
+        };
+      }),
+      cancel() {},
+    }));
+    await act(async () => t.named("Create", t.dialog()!)!.click());
+    expect(t.dialog()?.querySelector("form")?.getAttribute("aria-busy")).toBe("true");
+    // Escape cannot dismiss the dialog while its request is unsettled.
+    await act(async () => {
+      t.dialog()!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(t.dialog()).not.toBeNull();
+    const other = "019a8000-0000-7000-8000-000000000279";
+    await t.rerender({ projectScope: other });
+    expect(t.dialog()).toBeNull();
+    await act(async () => finish?.());
+    await t.settle();
+    expect(t.port.createManuscript).toHaveBeenCalledOnce();
+    expect(t.port.createManuscript.mock.calls[0]![1].projectId).toBe(projectId);
+    expect(t.dialog()).toBeNull();
+    expect(container.querySelector("[role=tab][aria-selected=true]")?.textContent).toBe(
+      "Navigator",
+    );
+    // Returning to the original project neither reopens the dialog nor opens the manuscript,
+    // even while its collection is still loading.
+    t.port.listManuscripts.mockImplementationOnce(() => ({
+      result: new Promise<never>(() => undefined),
+      cancel() {},
+    }));
+    await t.rerender({ projectScope: projectId });
+    expect(t.dialog()).toBeNull();
+    await t.settle();
+    expect(t.dialog()).toBeNull();
+    expect(container.querySelector("[role=tab][aria-selected=true]")?.textContent).toBe(
+      "Navigator",
+    );
+    t.collectionSource.dispose();
+  });
+
+  it("leaves a creation confirmed after switching away and back unopened", async () => {
+    const t = await manuscriptChrome({ empty: true });
+    await t.settle();
+    const item = container.querySelector(".manuscript-outline-root")!.closest("li")!;
+    await act(async () => t.named("Create manuscript", item)!.click());
+    let finish: (() => void) | undefined;
+    const create = t.port.createManuscript.getMockImplementation()!;
+    t.port.createManuscript.mockImplementationOnce((id, payload) => ({
+      result: new Promise((resolve) => {
+        finish = () => {
+          resolve(create(id, payload).result);
+        };
+      }),
+      cancel() {},
+    }));
+    await act(async () => t.named("Create", t.dialog()!)!.click());
+    await t.rerender({ projectScope: "019a8000-0000-7000-8000-000000000279" });
+    await t.rerender({ projectScope: projectId });
+    await t.settle();
+    await act(async () => finish?.());
+    await t.settle();
+    await t.settle();
+    expect(t.port.createManuscript).toHaveBeenCalledOnce();
+    expect(t.dialog()).toBeNull();
+    expect(container.querySelector("[role=tab][aria-selected=true]")?.textContent).toBe(
+      "Navigator",
+    );
+    expect(document.activeElement).not.toBe(
+      container.querySelector("article.workspace-manuscript"),
+    );
+    expect(container.querySelector(".manuscript-outline-root button")?.textContent).toBe("Thesis");
+    t.collectionSource.dispose();
+  });
+
+  it("opens a creation confirmed while its dialog is reopened after a round trip", async () => {
+    const t = await manuscriptChrome({ empty: true });
+    await t.settle();
+    const trigger = () =>
+      t.named(
+        "Create manuscript",
+        container.querySelector(".manuscript-outline-root")!.closest("li")!,
+      )!;
+    await act(async () => trigger().click());
+    let finish: (() => void) | undefined;
+    const create = t.port.createManuscript.getMockImplementation()!;
+    t.port.createManuscript.mockImplementationOnce((id, payload) => ({
+      result: new Promise((resolve) => {
+        finish = () => {
+          resolve(create(id, payload).result);
+        };
+      }),
+      cancel() {},
+    }));
+    await act(async () => t.named("Create", t.dialog()!)!.click());
+    await t.rerender({ projectScope: "019a8000-0000-7000-8000-000000000279" });
+    await t.rerender({ projectScope: projectId });
+    await t.settle();
+    expect(t.dialog()).toBeNull();
+    await act(async () => trigger().click());
+    expect(t.dialog()?.querySelector("form")?.getAttribute("aria-busy")).toBe("true");
+    await act(async () => finish?.());
+    await t.settle();
+    await t.settle();
+    expect(t.port.createManuscript).toHaveBeenCalledOnce();
+    expect(t.dialog()).toBeNull();
+    expect(container.querySelector("[role=tab][aria-selected=true]")?.textContent).toBe("Thesis");
+    expect(document.activeElement).toBe(container.querySelector("article.workspace-manuscript"));
     t.collectionSource.dispose();
   });
 

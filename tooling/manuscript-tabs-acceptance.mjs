@@ -188,7 +188,9 @@ try {
       ({ method, input, operationId }) => {
         const port = window.ohtia.foundation;
         return (
-          method === "readManuscript" ? port[method](input) : port[method](operationId, input)
+          method === "readManuscript" || method === "listManuscripts"
+            ? port[method](input)
+            : port[method](operationId, input)
         ).result;
       },
       { method, input: { projectId, subscriptionId, ...input }, operationId: randomUUID() },
@@ -238,19 +240,47 @@ try {
     return result.value.manuscriptChange.revision;
   }
 
-  const first = await create(title);
+  // V09 creation: the explorer names the manuscript in a dialog and opens the stored record.
+  const createEntry = explorer.getByRole("button", { name: "Create manuscript", exact: true });
+  const createDialog = page.getByRole("dialog", { name: "Create manuscript", exact: true });
+  const nameField = createDialog.getByRole("textbox", { name: "Manuscript name", exact: true });
+  await createEntry.click();
+  await expect(nameField).toHaveValue(thesis.title);
+  await expect(nameField).toBeFocused();
+  await createDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(createDialog).toHaveCount(0);
+  await expect(createEntry).toBeFocused();
+  await createEntry.click();
+  await nameField.fill(`  ${title}  `);
+  await createDialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(createDialog).toHaveCount(0);
+  const createdTab = page.getByRole("tab", { name: title, exact: true });
+  await expect(createdTab).toHaveAttribute("aria-selected", "true");
+  await expect(center.locator("article.workspace-manuscript")).toBeFocused();
+  await expect(row(title)).toBeVisible();
+  await expect(center.getByText("This manuscript has no text yet.", { exact: true })).toBeVisible();
+  const listed = await call("listManuscripts", thesis.id, { after: null });
+  expect(listed, "List the created manuscript").toMatchObject({ ok: true });
+  expect(listed.value.manuscripts).toEqual([expect.objectContaining({ title })]);
+  const opened = await call("readManuscript", thesis.id, {
+    draftId: listed.value.manuscripts[0].draftId,
+    revisionId: null,
+  });
+  expect(opened, "Read the created manuscript").toMatchObject({ ok: true });
+  const first = opened.value.revision;
+  expect(first.saveReason).toBe("initial");
   const saved = await save(first);
   if (!demo) {
     const extra = await create(extraTitle);
     expect(extra.draftId).not.toBe(first.draftId);
   }
-  await row("Manuscript").click();
+  await row(title).click();
   await expect(center).toBeVisible();
-  const manuscriptTab = page.getByRole("tab", { name: "Manuscript", exact: true });
+  const manuscriptTab = page.getByRole("tab", { name: title, exact: true });
   const navigatorTab = page.getByRole("tab", { name: "Navigator", exact: true });
   await expect(manuscriptTab).toHaveAttribute("aria-selected", "true");
   await expect(navigatorTab).toHaveAttribute("aria-selected", "false");
-  await expect(page.getByRole("tabpanel", { name: "Manuscript", exact: true })).toHaveClass(
+  await expect(page.getByRole("tabpanel", { name: title, exact: true })).toHaveClass(
     "workspace-manuscript-surface",
   );
   const toolbar = center.locator(".workspace-manuscript-toolbar");
@@ -313,7 +343,7 @@ try {
     await expectFullWidth(view(), { wide: true });
     await restore.click();
   }
-  await expect(page.getByRole("tab", { name: title, exact: true })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "Manuscript", exact: true })).toHaveCount(0);
   await expect(row(extraTitle)).toHaveCount(0);
   await expect(view().getByRole("heading", { level: 2 })).toHaveCount(2);
   const methods = row("Metodología").locator("xpath=ancestor::li[1]");
@@ -324,7 +354,7 @@ try {
   await expect(foldMethods).toHaveAttribute("aria-expanded", "false");
   await expect(row("Diseño de la muestra")).toHaveCount(0);
   await expect(view().getByRole("heading", { name: "Diseño de la muestra" })).toBeVisible();
-  const foldManuscript = row("Toggle the outline for Manuscript");
+  const foldManuscript = row(`Toggle the outline for ${title}`);
   await foldManuscript.click();
   await expect(row("Metodología")).toHaveCount(0);
   await foldManuscript.click();
@@ -343,11 +373,8 @@ try {
 
   if (demo) {
     await replace("replaceLocale", "readLocale", "es-ES");
-    await expect(row("Manuscrito")).toBeVisible();
-    await expect(page.getByRole("tab", { name: "Manuscrito", exact: true })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    await expect(row(title)).toBeVisible();
+    await expect(manuscriptTab).toHaveAttribute("aria-selected", "true");
     await row("Diseño de la muestra").click();
     const ruta = center.getByRole("navigation", { name: "Ir a un encabezado" });
     await expect(ruta.getByRole("button", { name: "Diseño de la muestra" })).toHaveAttribute(
@@ -381,7 +408,7 @@ try {
     await expect(row("Metodología")).toHaveAttribute("aria-current", "location");
     await expect(sampleCrumb).toHaveAttribute("aria-current", "location");
     await foldManuscript.click();
-    await expect(row("Manuscript")).toHaveAttribute("aria-current", "location");
+    await expect(row(title)).toHaveAttribute("aria-current", "location");
     await foldManuscript.click();
     await foldMethods.click();
     await expect(row("Diseño de la muestra")).toHaveAttribute("aria-current", "location");
@@ -397,7 +424,7 @@ try {
     await scroll.evaluate((element) => {
       element.scrollTop = 0;
     });
-    await expect(trail.getByRole("button", { name: "Manuscript", exact: true })).toHaveAttribute(
+    await expect(trail.getByRole("button", { name: title, exact: true })).toHaveAttribute(
       "aria-current",
       "location",
     );
@@ -407,7 +434,7 @@ try {
 
     await toolbar.getByRole("button", { name: "Edit", exact: true }).click();
     await expect(footer.getByText("Edit", { exact: true })).toBeVisible();
-    const editor = center.getByRole("textbox", { name: "Manuscript" });
+    const editor = center.getByRole("textbox", { name: title });
     await expect(editor).toBeFocused();
     await expect(sampleCrumb).toHaveAttribute("aria-current", "location");
     expect(await scroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
@@ -518,7 +545,7 @@ try {
     await expectFullWidth(view());
     await toolbar.getByRole("button", { name: "Edit", exact: true }).scrollIntoViewIfNeeded();
     await expect(toolbar.getByRole("button", { name: "Edit", exact: true })).toBeInViewport();
-    const rootCrumb = trail.getByRole("button", { name: "Manuscript", exact: true });
+    const rootCrumb = trail.getByRole("button", { name: title, exact: true });
     await rootCrumb.scrollIntoViewIfNeeded();
     await rootCrumb.press("ArrowDown");
     await location.fill("diseno");
@@ -566,7 +593,7 @@ try {
     await expect(manuscriptTab).toHaveCount(0);
     await expect(navigatorTab).toBeFocused();
 
-    await row("Manuscript").click();
+    await row(title).click();
     await expect(view().getByRole("heading", { level: 1 })).not.toContainText("pendiente");
     await toolbar.getByRole("button", { name: "Edit", exact: true }).click();
     await appendToTitle(" recuperado");
@@ -599,7 +626,7 @@ try {
     await expect(picker).toBeFocused();
     await expect(explorer.locator(".project-explorer-title")).toHaveCount(0);
     await selectProject(thesis);
-    await row("Manuscript").click();
+    await row(title).click();
     await expect(view().getByRole("heading", { level: 1 })).toContainText("recuperado");
     const reopened = await call("readManuscript", thesis.id, {
       draftId: first.draftId,
