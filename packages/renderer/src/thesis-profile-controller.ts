@@ -579,7 +579,7 @@ export class ThesisProfileController {
   ): Promise<void> => {
     const binding = this.binding;
     const { review, saved, busy, reading, conflict, readFailed, intent } = this.state;
-    const profileRevisionId = saved?.revision.revisionId;
+    const profileRevisionId = saved && saved.revision.revisionId;
     if (
       !this.current(binding) ||
       !binding.scope ||
@@ -654,7 +654,8 @@ export class ThesisProfileController {
         const decision = recorded.value.profileReview;
         const snapshot = this.state.review.snapshot;
         const current =
-          snapshot?.currentProfileRevisionId === decision.profileRevisionId &&
+          snapshot &&
+          snapshot.currentProfileRevisionId === decision.profileRevisionId &&
           (snapshot.review?.sequence ?? 0) <= decision.sequence;
         this.updateReview({
           intent: undefined,
