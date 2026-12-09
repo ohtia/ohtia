@@ -502,8 +502,8 @@ it("stages a long body, publishes only to the owning project and keeps notes out
   expect(
     await send("privateNote.list", { ...scope, projectId: foreign, cursor: null, count: 10 }, "x"),
   ).toEqual(failure("unauthorized"));
-  // Only the note module, its migration and the command/read routers touch the note tables, so
-  // no provider request, agent context or Project memory path can read a note.
+  // Restrict note references to the storage and command/read paths, including migrations.
+  // The profile review migration imports the previous receipt-command trigger.
   const source = path.resolve("packages/utility/src");
   const readers = fs
     .readdirSync(source, { recursive: true, encoding: "utf8" })
@@ -516,6 +516,7 @@ it("stages a long body, publishes only to the owning project and keeps notes out
     .sort();
   expect(readers).toEqual([
     "migrations/0044_private_notes.mjs",
+    "migrations/0045_profile_reviews.mjs",
     "private-notes.ts",
     "research-reads.ts",
     "research-service.ts",
