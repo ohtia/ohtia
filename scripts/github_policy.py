@@ -67,11 +67,16 @@ def load_config(directory: Path) -> dict:
             raise PolicyError("Label colors must contain six hexadecimal digits")
         if not isinstance(label["description"], str) or len(label["description"]) > 100:
             raise PolicyError("Label descriptions must be strings of at most 100 characters")
-    if result["security"] != {
-        "vulnerability_alerts": True,
-        "automated_security_fixes": True,
-    }:
-        raise PolicyError("Dependency security controls must remain enabled")
+    security = result["security"]
+    if (
+        not isinstance(security, dict)
+        or set(security) != {"vulnerability_alerts", "automated_security_fixes"}
+        or security["vulnerability_alerts"] is not True
+        or not isinstance(security["automated_security_fixes"], bool)
+    ):
+        raise PolicyError(
+            "Keep dependency vulnerability alerts enabled and declare automatic fixes separately"
+        )
     tags = result["ruleset-tags"]
     if (
         tags.get("target") != "tag"
@@ -232,7 +237,7 @@ def security_value(github: GitHub, name: str) -> dict:
         or not isinstance(value.get("paused"), bool)
     ):
         raise PolicyError("Cannot read automated security fixes")
-    return {"enabled": value["enabled"] and value.get("paused") is False}
+    return {"enabled": value["enabled"], "paused": value["paused"]}
 
 
 def plan(github: GitHub, config: dict, stage: str) -> dict:
@@ -286,12 +291,17 @@ def plan(github: GitHub, config: dict, stage: str) -> dict:
             actions["fork_pr_contributor_approval"],
             github.get(f"{REPO}/actions/permissions/fork-pr-contributor-approval"),
         )
-        for name in config["security"]:
+        for name in ("vulnerability_alerts", "automated_security_fixes"):
+            enabled = config["security"][name]
+            expected = {"enabled": enabled}
+            if name == "automated_security_fixes" and enabled:
+                expected["paused"] = False
             add(
                 f"security.{name}",
                 f"{REPO}/{name.replace('_', '-')}",
-                {"enabled": True},
+                expected,
                 security_value(github, name),
+                method="PUT" if enabled else "DELETE",
             )
         labels = github.listing(f"{REPO}/labels")
         by_name = {label["name"].casefold(): label for label in labels}

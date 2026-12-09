@@ -2,10 +2,6 @@
 type: Playbook
 title: Repository policy
 description: GitHub repository configuration, dependency updates, quality checks, and verification procedures.
-generated:
-  by: claude-code/claude-opus-5-5
-verified:
-  by: human:AdrianMastronardi
 sources:
   - id: github-pull-request-api
     resource: https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request
@@ -19,9 +15,9 @@ sources:
   - id: dependabot-options
     resource: https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
     title: Dependabot options
-  - id: dependabot-runners
-    resource: https://docs.github.com/en/code-security/concepts/supply-chain-security/dependabot-on-actions
-    title: Dependabot on GitHub Actions runners
+  - id: dependabot-security-updates
+    resource: https://docs.github.com/en/code-security/concepts/supply-chain-security/dependabot-security-updates
+    title: Dependabot security updates
 ---
 
 # Repository policy
@@ -31,9 +27,9 @@ GitHub repository settings are declared in `config/github/`. The policy tool use
 ## Declared configuration
 
 - `repository.json` permits merge commits, disables squash, rebase, and auto-merge, permits updating a pull request branch, enables Discussions, and disables the wiki. Branch deletion remains part of the post-merge workflow.
-- `actions-permissions.json` permits only its explicitly listed checkout, Python setup, artifact transfer and artifact attestation actions, requires full commit SHAs, and gives workflow tokens read-only access by default, without pull request approval privileges. Only the release workflows request more: `prepare-release.yml` requests contents write, OIDC and attestation write in its `release` job to create the reserved tag, attest the packages and store them in an unpublished release, and `publish-release.yml` requests contents write in its `check` job, which reads the unpublished release without changing it, and in its `publish` job, which publishes it after approval in the `release-signing` environment. The action patterns apply to this public repository.[^github-actions-permissions] It also requires `all_external_contributors` approval for fork workflows, including contributors with previously accepted changes. Approval authorizes workflow execution, not fork creation or PR integration.
+- `actions-permissions.json` permits only its explicitly listed checkout, Python setup, artifact transfer and artifact attestation actions, requires full commit SHAs, and gives workflow tokens read-only access by default, without pull request approval privileges. The scheduled dependency notice workflow grants issue write permission only to its default-branch reporting job. The release workflows have separate grants: `prepare-release.yml` requests contents write, OIDC and attestation write in its `release` job to create the reserved tag, attest the packages and store them in an unpublished release, and `publish-release.yml` requests contents write in its `check` job, which reads the unpublished release without changing it, and in its `publish` job, which publishes it after approval in the `release-signing` environment. The action patterns apply to this public repository.[^github-actions-permissions] It also requires `all_external_contributors` approval for fork workflows, including contributors with previously accepted changes. Approval authorizes workflow execution, not fork creation or PR integration.
 - `ci-verification.json` declares the expected workflow/event, mandatory jobs/steps, explicitly optional cleanup steps and the reduced set a documentation-only PR may omit, all used by the read-only pre-merge verifier. Review this inventory with workflow changes.
-- `security.json` enables dependency vulnerability alerts and automated security fixes.
+- `security.json` enables dependency vulnerability alerts and disables automatic security-fix pull requests. The policy tool verifies and applies each setting independently.
 - `labels.json` defines managed label names, colors, and descriptions. Unmanaged labels are preserved.
 - `ruleset-main.json` protects the default branch with pull requests, verified signatures, resolved conversations, merge commits only, and the `ci` check against an up-to-date base. No actor bypasses the rules. Zero approving reviews accommodates the single-maintainer workflow; the maintainer performs the human review and merge.[^github-repository-rules]
 - `ruleset-tags.json` protects the `reserved/v*` and `v*` tags against deletion and update, with no bypass actor. `prepare-release.yml` creates the reserved tag of a version, and publication creates its version tag; neither can later be moved or removed.
@@ -122,13 +118,15 @@ Workflow and inventory changes are reviewed together. The selected trusted verif
 
 ## Dependency updates
 
-[Dependabot configuration](../.github/dependabot.yml) checks GitHub Actions and pre-commit every Monday at 06:00 UTC, with a seven-day cooldown for version updates and at most five open update pull requests per ecosystem. Action patch updates are grouped. Automatic rebasing is disabled; review updates against the current base using the repository merge workflow.
+Dependabot reports vulnerable dependencies through GitHub's Security tab. The repository keeps those alerts enabled and disables automatic security-fix pull requests. Security alerts follow GitHub's own detection schedule and have no routine version cooldown.[^dependabot-security-updates] Review the current graph and track each adopted fix through an authorized issue. Keep private alert details in Security.
 
-GitHub-managed Dependabot update jobs bypass repository and organization Actions policy checks.[^dependabot-runners] Verify the actual update runs after publication; the ordinary `ci` workflow on their pull requests uses the repository's configured actions.
+[Dependabot configuration](../.github/dependabot.yml) disables scheduled version pull requests for GitHub Actions and pre-commit by setting their open pull request limits to zero.[^dependabot-options] The [dependency version workflow](../.github/workflows/dependency-updates.yml) checks those pins from `main` every Monday at 06:00 UTC and opens GitHub issues for eligible updates. GitHub notifications for repository issues deliver these notices to maintainers subscribed to Issues.
 
-Cooldown does not delay security updates.[^dependabot-options] Routine dependency updates use `dependencies`, `enhancement`, and `comp:tooling`; add `security` only for work specifically addressing security, as defined in [AGENTS.md](../AGENTS.md#issue-labels). Dependabot does not open security updates for pre-commit hooks; their version updates still receive review and CI.
+The [notifier](../scripts/dependency_updates.py) compares the pinned versions against stable releases published at least seven days earlier. Full-SHA action pins carry an upstream release tag in their version comment. The notifier verifies that the tag resolves to the current pin and includes the target commit in the notice. For the tag-only Prettier mirror and markdownlint-cli2 hooks, it uses the npm publication date for the matching GitHub tag. It groups GitHub Actions patch updates and gives other updates individual notices. It reuses matching open or closed work identified by its dependency markers or maintained issue references. Missing required metadata fails the job, and an empty result creates no issue. Upstream release metadata is public and uses unauthenticated requests. The workflow token writes notices only in the Ohtia repository.
 
-Review the entire update, retain full SHA references for Actions, and run the repository checks. Python and pre-commit versions installed directly in the workflow are explicit pins and are maintained in an issue-backed pull request; the two configured ecosystems do not maintain those pins automatically. When application manifests are introduced, add their ecosystem and keep duplicate tool pins consistent in the same pull request.
+Run `python3 scripts/dependency_updates.py` from the repository for a read-only preview. After integration and authorized application of the `base` policy, run `python3 scripts/github_policy.py verify --stage base` to confirm the live alert and automatic-fix settings. Verify the first default-branch scheduled run, including issue creation or reuse when updates are eligible. Assess any remaining bot proposals through their associated adoption issues.
+
+Routine dependency updates use `dependencies`, `enhancement`, and `comp:tooling`. Apply `security` when the issue specifically addresses security, as defined in [AGENTS.md](../AGENTS.md#issue-labels). Maintain explicit Python and pre-commit workflow pins through issue-backed changes and keep duplicate tool pins consistent in the same pull request.
 
 ### Issue-backed dependency adoption
 
@@ -149,7 +147,7 @@ Dependency bots remain proposal producers under [issue-backed dependency adoptio
 3. Publish the reviewed scaffolding through a pull request and verify its `ci` run. Inspect its workflow path, event, originating GitHub Actions app, tested SHA, job results, and correspondence to the current candidate. A check name alone is insufficient.
 4. After human integration, verify the run for the actual merge commit on `main`. Plan, apply, and verify the `main` ruleset after the workflow is registered and active.
 5. Inspect the effective rules using `gh api 'repos/{owner}/{repo}/rules/branches/main'` and confirm the required `ci` check, its integration ID, and strict base policy.
-6. Check Dependabot update runs for both configured ecosystems and verify that they completed successfully. Dependency update runs can be listed with `gh api 'repos/{owner}/{repo}/actions/runs?event=dynamic'`; inspect the ecosystem in the logs rather than inferring it from a title.
+6. Verify the scheduled version notice run and the live Dependabot alert settings as described in [Dependency updates](#dependency-updates).
 7. In a new clean clone, run `git switch --detach <integrated-sha>` to select the exact integrated commit, install the hooks, and run the repository checks above. Detached HEAD permits verification of the integrated content without triggering the local guard against commits on `main`. Record the commit, tool versions, results, and clean `git status --short` in the issue or pull request.
 8. Close the scaffolding issue only after integration and all acceptance criteria are verified. Keep failed or unavailable checks explicit and leave the issue open while obligations remain.
 
@@ -161,4 +159,4 @@ Dependency bots remain proposal producers under [issue-backed dependency adoptio
 
 [^dependabot-options]: Dependabot options.
 
-[^dependabot-runners]: Dependabot on GitHub Actions runners.
+[^dependabot-security-updates]: Dependabot security updates.

@@ -35,7 +35,7 @@ class FakeGitHub(policy.GitHub):
         self.actions = copy.deepcopy(CONFIG["actions-permissions"])
         self.labels = copy.deepcopy(CONFIG["labels"])
         self.alerts = True
-        self.fixes = {"enabled": True, "paused": False}
+        self.fixes = {"enabled": CONFIG["security"]["automated_security_fixes"], "paused": False}
         self.ruleset = {"id": 7, **copy.deepcopy(CONFIG["ruleset-main"])}
         self.tag_ruleset = {"id": 8, **copy.deepcopy(CONFIG["ruleset-tags"])}
         self.other_rules = []
@@ -113,9 +113,11 @@ class FakeGitHub(policy.GitHub):
             }[endpoint]
             self.actions[key] = copy.deepcopy(payload)
         elif endpoint == f"{base}/vulnerability-alerts":
+            assert method == "PUT"
             self.alerts = True
         elif endpoint == f"{base}/automated-security-fixes":
-            self.fixes = {"enabled": True, "paused": False}
+            assert method in {"PUT", "DELETE"}
+            self.fixes = {"enabled": method == "PUT", "paused": False}
         elif endpoint == f"{base}/labels":
             self.labels.append(copy.deepcopy(payload))
         elif endpoint.startswith(f"{base}/labels/"):
@@ -315,15 +317,37 @@ class PolicyTests(unittest.TestCase):
             label["color"] = label["color"].upper()
         self.assertEqual(policy.plan(self.github, CONFIG, "base")["changes"], [])
 
-    def test_enable_security_before_automated_fixes(self):
-        self.github.alerts = False
+    def test_disables_paused_automatic_fixes_and_keeps_alerts_enabled(self):
         self.github.fixes = {"enabled": True, "paused": True}
         self.apply("base")
         self.assertEqual(
-            [endpoint.rsplit("/", 1)[1] for endpoint, _, _ in self.github.writes],
-            ["vulnerability-alerts", "automated-security-fixes"],
+            self.github.writes, [(f"{policy.REPO}/automated-security-fixes", "DELETE", None)]
         )
-        self.assertTrue(all(payload is None for _, _, payload in self.github.writes))
+        self.assertTrue(self.github.alerts)
+        self.assertFalse(self.github.fixes["enabled"])
+        self.assertEqual(policy.plan(self.github, CONFIG, "base")["changes"], [])
+
+    def test_enables_alerts_without_enabling_automatic_fixes(self):
+        self.github.alerts = False
+        self.apply("base")
+        self.assertEqual(self.github.writes, [(f"{policy.REPO}/vulnerability-alerts", "PUT", None)])
+        self.assertTrue(self.github.alerts)
+        self.assertFalse(self.github.fixes["enabled"])
+
+    def test_enable_security_before_automated_fixes_when_requested(self):
+        self.github.alerts = False
+        config = copy.deepcopy(CONFIG)
+        config["security"]["automated_security_fixes"] = True
+        confirmation = policy.digest(policy.plan(self.github, config, "base"))
+        with redirect_stdout(io.StringIO()):
+            policy.apply(self.github, config, "base", confirmation)
+        self.assertEqual(
+            self.github.writes,
+            [
+                (f"{policy.REPO}/vulnerability-alerts", "PUT", None),
+                (f"{policy.REPO}/automated-security-fixes", "PUT", None),
+            ],
+        )
 
     def test_selected_actions_are_written_after_enabling_selected_policy(self):
         self.github.actions["permissions"]["allowed_actions"] = "all"
