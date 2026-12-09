@@ -79,6 +79,20 @@ import type {
   ProjectSelectionLease,
 } from "./pending-project-work.js";
 
+type ScopedManuscriptClose =
+  | {
+      readonly kind: "tab";
+      readonly projectId: string;
+      readonly draftId: string;
+      readonly isCurrent: () => boolean;
+    }
+  | {
+      readonly kind: "project";
+      readonly projectId: string;
+      readonly scope: PendingWorkScope;
+      readonly resolve: (decision: PendingWorkDecision) => void;
+    };
+
 interface DetachProfilePrompt {
   readonly scope: PendingWorkScope;
   readonly resolve: (decision: PendingWorkDecision) => void;
@@ -118,6 +132,10 @@ export interface WorkspaceChromeProps {
     | "onManuscriptLock"
     | "confirmManuscriptLock"
   >;
+  readonly manuscriptProject?: {
+    readonly lease: ProjectSelectionLease;
+    readonly guard: Pick<PendingProjectWork, "register">;
+  };
   readonly onManuscriptVisibility?: (revision: ManuscriptRevision | null) => void;
   /** Reads the stage projection of the selected setup-confirmed project for the Navigator. */
   readonly navigator?: NavigatorController;
@@ -304,6 +322,7 @@ export function WorkspaceChrome({
   collections,
   manuscriptPort,
   manuscriptLifecycle,
+  manuscriptProject,
   onManuscriptVisibility = ignoreManuscriptVisibility,
   profile,
   privateNotes,
@@ -392,9 +411,11 @@ export function WorkspaceChrome({
     !!project?.setupConfirmedAt &&
     openIds.includes("profile");
   const primary = manuscripts.rows[0];
+  const [closedManuscripts, setClosedManuscripts] = useState<ReadonlySet<string>>(() => new Set());
   const manuscriptTab =
     !!manuscriptPort &&
     !!projectScope &&
+    !closedManuscripts.has(projectScope) &&
     (!!primary || (project?.id === projectScope && !!project.setupConfirmedAt));
   const notesState = useSyncExternalStore(
     privateNotes?.controller.subscribe ?? noSubscription,
@@ -427,14 +448,32 @@ export function WorkspaceChrome({
   const profileSelected = selectedTab === "profile";
   const [manuscriptDrafts] = useState(() => new ManuscriptDrafts());
   const [pendingClose, setPendingClose] = useState<ManuscriptCloseCommand>();
+  const [scopedClose, setScopedClose] = useState<ScopedManuscriptClose>();
   const [closingManuscript, setClosingManuscript] = useState(false);
-  const saveForClose = useRef<(() => Promise<void>) | undefined>(undefined);
-  const setSaveForClose = useCallback((save: (() => Promise<void>) | undefined) => {
+  const closingManuscriptNow = useRef(false);
+  const saveForClose = useRef<(() => Promise<boolean>) | undefined>(undefined);
+  const [saveForCloseAvailable, setSaveForCloseAvailable] = useState(false);
+  const setSaveForClose = useCallback((save: (() => Promise<boolean>) | undefined) => {
     saveForClose.current = save;
+    setSaveForCloseAvailable(save !== undefined);
   }, []);
-  const pendingManuscript = useSyncExternalStore(
+  const pendingCount = useSyncExternalStore(manuscriptDrafts.subscribe, () =>
+    manuscriptDrafts.count(),
+  );
+  const closeProjectId = scopedClose?.projectId;
+  const closeCount = useSyncExternalStore(manuscriptDrafts.subscribe, () =>
+    manuscriptDrafts.count(closeProjectId),
+  );
+  const canDiscardForClose = useSyncExternalStore(manuscriptDrafts.subscribe, () =>
+    manuscriptDrafts.canDiscardFor(closeProjectId),
+  );
+  const primaryPending = useSyncExternalStore(
     manuscriptDrafts.subscribe,
-    () => manuscriptDrafts.pending,
+    () => !!primary && !!manuscriptDrafts.get(primary.draftId),
+  );
+  const primarySaving = useSyncExternalStore(
+    manuscriptDrafts.subscribe,
+    () => !!primary && manuscriptDrafts.isSaving(primary.draftId),
   );
 
   useEffect(() => {
@@ -528,7 +567,8 @@ export function WorkspaceChrome({
     if (
       !manuscriptLifecycle ||
       !pendingClose ||
-      pendingManuscript ||
+      pendingCount > 0 ||
+      scopedClose ||
       closingManuscript ||
       composing
     )
@@ -538,25 +578,119 @@ export function WorkspaceChrome({
     setPendingClose(undefined);
     void manuscriptLifecycle
       .setManuscriptPending?.(false)
-      .then((ready) => (ready ? manuscriptLifecycle.perform(pendingClose) : undefined))
+      .then((ready) => {
+        if (ready && !manuscriptDrafts.pending && !composingNow.current)
+          return manuscriptLifecycle.perform(pendingClose);
+      })
       .catch(() => {});
-  }, [closingManuscript, composing, manuscriptLifecycle, pendingClose, pendingManuscript]);
+  }, [
+    closingManuscript,
+    composing,
+    manuscriptDrafts,
+    manuscriptLifecycle,
+    pendingClose,
+    pendingCount,
+    scopedClose,
+  ]);
+
+  const manuscriptLease = manuscriptProject?.lease;
+  const manuscriptGuard = manuscriptProject?.guard;
+  useLayoutEffect(() => {
+    if (!manuscriptLease || !manuscriptGuard) return;
+    return manuscriptGuard.register(manuscriptLease, (scope) => {
+      const hasWork = () => manuscriptDrafts.count(scope.projectId) > 0;
+      if (composingNow.current) return { status: "pending_confirmation" };
+      if (!hasWork())
+        return {
+          status: "safe_to_detach",
+          isCurrent: () => !hasWork() && !composingNow.current,
+        };
+      if (!scope.isCurrent() || closingManuscriptNow.current) return { status: "keep_open" };
+      return new Promise<PendingWorkDecision>((resolve) => {
+        const prompt: ScopedManuscriptClose = {
+          kind: "project",
+          projectId: scope.projectId,
+          scope,
+          resolve: (decision) => {
+            scope.signal.removeEventListener("abort", abort);
+            resolve(decision);
+          },
+        };
+        const abort = () => {
+          setScopedClose((current) => (current === prompt ? undefined : current));
+          resolve({ status: "keep_open" });
+        };
+        scope.signal.addEventListener("abort", abort, { once: true });
+        setScopedClose(prompt);
+      });
+    });
+  }, [manuscriptDrafts, manuscriptGuard, manuscriptLease]);
+
+  useLayoutEffect(() => {
+    if (
+      scopedClose?.kind === "tab" &&
+      (scopedClose.projectId !== projectScope ||
+        scopedClose.draftId !== primary?.draftId ||
+        !scopedClose.isCurrent())
+    )
+      setScopedClose(undefined);
+  }, [manuscriptLease, primary?.draftId, projectScope, scopedClose]);
+
+  function keepManuscriptOpen() {
+    if (scopedClose?.kind === "project") scopedClose.resolve({ status: "keep_open" });
+    setScopedClose(undefined);
+    setPendingClose(undefined);
+  }
+
+  function completeScopedManuscriptClose(close: ScopedManuscriptClose) {
+    const ready = () => manuscriptDrafts.count(close.projectId) === 0 && !composingNow.current;
+    if (!ready() || !(close.kind === "project" ? close.scope.isCurrent() : close.isCurrent()))
+      return;
+    setScopedClose(undefined);
+    if (close.kind === "tab") finishManuscriptTabClose(close.projectId);
+    else close.resolve({ status: "safe_to_detach", isCurrent: ready });
+  }
+
+  useEffect(() => {
+    if (scopedClose && !closingManuscript && !primarySaving && closeCount === 0)
+      completeScopedManuscriptClose(scopedClose);
+  });
 
   async function finishManuscriptClose(discard: boolean) {
-    if (!manuscriptLifecycle || !pendingClose || closingManuscript) return;
+    const hasComposition = () => composingNow.current;
+    if (closingManuscriptNow.current || manuscriptLock || hasComposition()) return;
+    if (!scopedClose && (!pendingClose || !manuscriptLifecycle)) return;
+    const projectId = scopedClose?.projectId;
+    const draftId = primary?.draftId;
+    const current = () =>
+      !scopedClose ||
+      (scopedClose.kind === "project" ? scopedClose.scope.isCurrent() : scopedClose.isCurrent());
+    if (!current()) return;
+    const save = saveForClose.current;
+    if (discard ? !manuscriptDrafts.canDiscardFor(projectId) : !save || !canSaveForClose) return;
+
+    closingManuscriptNow.current = true;
     setClosingManuscript(true);
     try {
-      if (discard) manuscriptDrafts.discard();
-      else await saveForClose.current?.();
-      if (manuscriptDrafts.pending) {
-        setPendingClose(undefined);
+      if (discard) manuscriptDrafts.discard(projectId);
+      const confirmed = discard || (await save?.());
+      if (!current()) return;
+      if (!confirmed || manuscriptDrafts.count(projectId) > 0 || hasComposition()) {
+        keepManuscriptOpen();
+        // A failed save reports its outcome next to the working text.
+        if (!discard && draftId && liveManuscript.current.draftId === draftId)
+          openDocument("manuscript");
         return;
       }
-      if (await manuscriptLifecycle.setManuscriptPending?.(false)) {
+      if (scopedClose) completeScopedManuscriptClose(scopedClose);
+      else if (pendingClose && (await manuscriptLifecycle?.setManuscriptPending?.(false))) {
         setPendingClose(undefined);
-        await manuscriptLifecycle.perform(pendingClose);
+        // A report can be asynchronous. Leave the window open if new work arrived meanwhile.
+        if (!manuscriptDrafts.pending && !hasComposition())
+          await manuscriptLifecycle?.perform(pendingClose);
       }
     } finally {
+      closingManuscriptNow.current = false;
       setClosingManuscript(false);
     }
   }
@@ -581,10 +715,10 @@ export function WorkspaceChrome({
   );
   const activeOutline =
     manuscripts.canPresent && outline?.draftId === primary?.draftId ? outline : undefined;
-  const liveProject = useRef(projectScope);
+  const liveManuscript = useRef({ projectId: projectScope, draftId: primary?.draftId });
   useLayoutEffect(() => {
-    liveProject.current = projectScope;
-  }, [projectScope]);
+    liveManuscript.current = { projectId: projectScope, draftId: primary?.draftId };
+  }, [primary?.draftId, projectScope]);
   const creating = useRef(new Set<string>());
   const [createFailed, setCreateFailed] = useState<string>();
 
@@ -622,6 +756,13 @@ export function WorkspaceChrome({
               : new Map(previous.opened).set(projectScope, [...opened, tab]),
         };
       });
+      if (tab === "manuscript")
+        setClosedManuscripts((closed) => {
+          if (!closed.has(projectScope)) return closed;
+          const next = new Set(closed);
+          next.delete(projectScope);
+          return next;
+        });
       if (tab === "memory") setFocusDocument(tab);
     },
     [projectScope],
@@ -801,7 +942,31 @@ export function WorkspaceChrome({
     });
     return true;
   }
+  function finishManuscriptTabClose(projectId: string) {
+    setClosedManuscripts((closed) => new Set(closed).add(projectId));
+    setDocuments((previous) => {
+      if (previous.projectId !== projectId || previous.selected !== "manuscript") return previous;
+      const index = tabOrder.current.indexOf("manuscript");
+      return { ...previous, selected: tabOrder.current[index + 1] ?? "navigator" };
+    });
+  }
+
   function closeTab(tab: string) {
+    if (tab === "manuscript" && projectScope) {
+      if (manuscriptLock || composingNow.current || closingManuscriptNow.current || scopedClose)
+        return;
+      if (primary && manuscriptDrafts.get(primary.draftId)) {
+        const origin = liveManuscript.current;
+        setScopedClose({
+          kind: "tab",
+          projectId: projectScope,
+          draftId: primary.draftId,
+          isCurrent: () =>
+            liveManuscript.current === origin && (manuscriptLease?.isCurrent() ?? true),
+        });
+      } else finishManuscriptTabClose(projectScope);
+      return;
+    }
     if (!tab.startsWith("note:") || !notesController) return;
     if (notesController.pending(tab.slice("note:".length))) {
       setNoteCloseFailed(false);
@@ -826,7 +991,7 @@ export function WorkspaceChrome({
         `primary-manuscript-${scope.projectId}`,
         { ...scope, title: project?.title ?? message(locale, "manuscript.collection") },
       ).result;
-      if (liveProject.current !== scope.projectId) return;
+      if (liveManuscript.current.projectId !== scope.projectId) return;
       if (result.ok) {
         manuscripts.retry();
         openDocument("manuscript");
@@ -835,7 +1000,7 @@ export function WorkspaceChrome({
         setCreateFailed(scope.projectId);
       }
     } catch {
-      if (liveProject.current === scope.projectId) setCreateFailed(scope.projectId);
+      if (liveManuscript.current.projectId === scope.projectId) setCreateFailed(scope.projectId);
     } finally {
       creating.current.delete(scope.projectId);
     }
@@ -1332,6 +1497,12 @@ export function WorkspaceChrome({
         ))}
       </div>
     ) : null;
+  const canSaveForClose =
+    closeCount === 1 &&
+    manuscriptTab &&
+    primaryPending &&
+    !!manuscripts.verifiedScope &&
+    saveForCloseAvailable;
   return (
     <div
       ref={root}
@@ -1347,31 +1518,32 @@ export function WorkspaceChrome({
       }}
     >
       <Dialog
-        open={!!pendingClose && pendingManuscript}
+        open={!!scopedClose || (!!pendingClose && closeCount > 0)}
         title={text("manuscript.pending")}
         closeLabel={text("manuscript.keepOpen")}
         closePlacement="footer"
         closeDisabled={closingManuscript}
         onClose={() => {
-          setPendingClose(undefined);
+          if (!closingManuscriptNow.current) keepManuscriptOpen();
         }}
+        returnFocusRef={selectedTabRef}
         footer={
           <>
             <button
               type="button"
               className="primitive-button"
-              disabled={closingManuscript || !manuscriptDrafts.canDiscard}
+              disabled={closingManuscript || !!manuscriptLock || !canDiscardForClose}
               onClick={() => {
                 void finishManuscriptClose(true).catch(() => {});
               }}
             >
               {text("manuscript.discardClose")}
             </button>
-            {manuscriptSelected && manuscriptDrafts.count === 1 && !!saveForClose.current && (
+            {canSaveForClose && (
               <button
                 type="button"
                 className="primitive-button primitive-primary"
-                disabled={closingManuscript}
+                disabled={closingManuscript || primarySaving || !!manuscriptLock}
                 onClick={() => {
                   void finishManuscriptClose(false).catch(() => {});
                 }}
@@ -1675,6 +1847,9 @@ export function WorkspaceChrome({
                             {
                               id: "manuscript",
                               label: text("manuscript.collection"),
+                              closeLabel: message(locale, "workspace.closeDocument", {
+                                title: text("manuscript.collection"),
+                              }),
                               icon: <LucideGlyph name="file-text" size={16} />,
                               panelClassName: "workspace-manuscript-surface",
                               content: primary ? (
@@ -1772,7 +1947,9 @@ export function WorkspaceChrome({
                               id: `note:${document.key}`,
                               label: name,
                               icon: <LucideGlyph name="sticky-note" size={16} />,
-                              closeLabel: message(locale, "privateNote.close", { title: name }),
+                              closeLabel: message(locale, "workspace.closeDocument", {
+                                title: name,
+                              }),
                               content: (
                                 <PrivateNoteView
                                   locale={locale}
