@@ -523,7 +523,7 @@ describe("manuscript editing and saving", () => {
     await press("Edit");
     expect(article().hidden).toBe(true);
     expect(textbox()).not.toBeNull();
-    expect(textbox()?.getAttribute("aria-label")).toBe("Manuscript");
+    expect(textbox()?.getAttribute("aria-label")).toBe("Thesis");
     expect(viewport().scrollTop).toBe(250);
     expect(onWriting).toHaveBeenLastCalledWith(true);
     expect(modeButton().textContent).toBe("Preview");
@@ -1064,14 +1064,14 @@ describe("manuscript editing across modes", () => {
     );
     const { foundation } = manuscriptPort();
     await view(foundation);
-    await choose("Manuscript", "Framework");
+    await choose("Thesis", "Framework");
     expect(viewport().scrollTop).toBe(300);
     expect(document.activeElement?.textContent).toBe("Framework");
     expect(onOutline).toHaveBeenLastCalledWith(draftId, original.sections, "sec_frame", "en-GB");
 
     viewport().scrollTop = 0;
     await press("Edit");
-    await choose("Manuscript", "Introduction");
+    await choose("Thesis", "Introduction");
     expect(viewport().scrollTop).toBe(100);
     expect(textbox()?.contains(document.activeElement)).toBe(true);
     expect(onOutline).toHaveBeenLastCalledWith(draftId, original.sections, "sec_intro", "en-GB");

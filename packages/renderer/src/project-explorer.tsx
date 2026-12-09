@@ -188,6 +188,7 @@ export function ProjectExplorer({
   activeHeading,
   headingLanguage,
   openManuscript,
+  createManuscript,
   notes,
 }: {
   readonly collections: ProjectCollections;
@@ -205,6 +206,7 @@ export function ProjectExplorer({
   /** Writing language of the manuscript revision that supplied the headings. */
   readonly headingLanguage?: string | undefined;
   readonly openManuscript?: (headingId?: string) => void;
+  readonly createManuscript?: ((trigger: HTMLElement) => void) | undefined;
   readonly notes?: ExplorerNotes | undefined;
 }) {
   const { scope, conversations } = useSyncExternalStore(
@@ -437,7 +439,7 @@ export function ProjectExplorer({
                 onClick={() => openManuscript?.()}
               >
                 <LucideGlyph name="file-text" size={16} />
-                {message(locale, "manuscript.collection")}
+                {manuscripts.rows[0]?.title ?? message(locale, "manuscript.collection")}
               </button>
               {headings && headings.length > 0 && (
                 <>
@@ -453,7 +455,7 @@ export function ProjectExplorer({
                   />
                   <OutlineDisclosure
                     branch="root"
-                    title={message(locale, "manuscript.collection")}
+                    title={manuscripts.rows[0]?.title ?? message(locale, "manuscript.collection")}
                     controls={outlineControls}
                   />
                 </>
@@ -479,6 +481,20 @@ export function ProjectExplorer({
                     }}
                   >
                     {message(locale, "taskNotice.tryAgain")}
+                  </button>
+                )}
+              {createManuscript &&
+                manuscripts.verifiedScope &&
+                manuscripts.status === "ready" &&
+                manuscripts.rows.length === 0 && (
+                  <button
+                    type="button"
+                    className="primitive-button"
+                    onClick={(event) => {
+                      createManuscript(event.currentTarget);
+                    }}
+                  >
+                    {message(locale, "manuscript.create")}
                   </button>
                 )}
               {headings && headings.length > 0 && (

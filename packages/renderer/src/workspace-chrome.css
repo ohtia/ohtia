@@ -744,6 +744,20 @@
   justify-content: center;
   min-inline-size: var(--component-target-minimum);
 }
+.manuscript-create-form {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+.manuscript-create-form input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: var(--component-target-minimum);
+  padding: var(--space-2);
+}
+.manuscript-create-form p {
+  margin-block: var(--space-2) 0;
+}
 .workspace-manuscript {
   padding: var(--component-workspace-document-padding)
     calc(var(--component-workspace-document-padding) + var(--component-workspace-content-padding));

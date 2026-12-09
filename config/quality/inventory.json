@@ -42,6 +42,7 @@
     "tests/localization.test.ts",
     "tests/main-entry.test.ts",
     "tests/manuscript-breadcrumbs.test.ts",
+    "tests/manuscript-create.test.ts",
     "tests/manuscript-editor.test.ts",
     "tests/manuscript-revisions.test.ts",
     "tests/manuscript-view.test.ts",

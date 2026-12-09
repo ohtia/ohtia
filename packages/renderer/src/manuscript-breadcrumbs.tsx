@@ -20,8 +20,10 @@ export function ManuscriptBreadcrumbs({
   current,
   locale,
   language,
+  label,
   onChoose,
 }: {
+  readonly label?: string | undefined;
   readonly headings: ManuscriptOutline;
   readonly current: string | undefined;
   readonly locale: InterfaceLocale;
@@ -31,7 +33,11 @@ export function ManuscriptBreadcrumbs({
   const branches = useMemo(() => manuscriptBranches(headings), [headings]);
   const path = current ? manuscriptPath(branches, current) : [];
   const crumbs: Crumb[] = [
-    { id: "manuscript", label: message(locale, "manuscript.collection"), choices: branches },
+    {
+      id: "manuscript",
+      label: label ?? message(locale, "manuscript.collection"),
+      choices: branches,
+    },
     ...path.map(({ heading, siblings }) => ({
       id: heading.id,
       label: heading.text,

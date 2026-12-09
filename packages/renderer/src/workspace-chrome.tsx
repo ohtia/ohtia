@@ -46,6 +46,12 @@ import { availableVersion, useHeldWhileWriting } from "./update-surfaces.js";
 import type { ProjectCollections } from "./project-controller.js";
 import { ProjectExplorer } from "./project-explorer.js";
 import {
+  ManuscriptCreateDialog,
+  ManuscriptCreation,
+  createdOpening,
+  defaultManuscriptName,
+} from "./manuscript-create.js";
+import {
   ManuscriptView,
   useManuscripts,
   type ManuscriptJump,
@@ -719,8 +725,32 @@ export function WorkspaceChrome({
   useLayoutEffect(() => {
     liveManuscript.current = { projectId: projectScope, draftId: primary?.draftId };
   }, [primary?.draftId, projectScope]);
-  const creating = useRef(new Set<string>());
-  const [createFailed, setCreateFailed] = useState<string>();
+  const localeRef = useRef(locale);
+  useLayoutEffect(() => {
+    localeRef.current = locale;
+  }, [locale]);
+  // A new manuscript starts from its project's current title, copied once: renaming the project
+  // later leaves the manuscript's label unchanged.
+  const projectTitle = useRef<{ id: string | undefined; title: string | undefined }>({
+    id: project?.id,
+    title: project?.title ?? undefined,
+  });
+  useLayoutEffect(() => {
+    projectTitle.current = { id: project?.id, title: project?.title ?? undefined };
+  }, [project?.id, project?.title]);
+  const [creation] = useState(() =>
+    manuscriptPort
+      ? new ManuscriptCreation(manuscriptPort, (projectId) =>
+          defaultManuscriptName(
+            projectTitle.current.id === projectId ? projectTitle.current.title : undefined,
+            message(localeRef.current, "manuscript.untitled"),
+          ),
+        )
+      : undefined,
+  );
+  const [creatingFor, setCreatingFor] = useState<string>();
+  const [createdFor, setCreatedFor] = useState<string>();
+  const createReturn = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     function protectPending(event: BeforeUnloadEvent) {
@@ -981,30 +1011,69 @@ export function WorkspaceChrome({
     openDocument("manuscript");
   }
 
-  async function createPrimary() {
+  function startCreation(trigger: HTMLElement) {
     const scope = manuscripts.verifiedScope;
-    if (!scope || !manuscriptPort || primary || creating.current.has(scope.projectId)) return;
-    creating.current.add(scope.projectId);
-    setCreateFailed(undefined);
-    try {
-      const result = await manuscriptPort.createManuscript(
-        `primary-manuscript-${scope.projectId}`,
-        { ...scope, title: project?.title ?? message(locale, "manuscript.collection") },
-      ).result;
-      if (liveManuscript.current.projectId !== scope.projectId) return;
-      if (result.ok) {
-        manuscripts.retry();
-        openDocument("manuscript");
-      } else {
-        manuscripts.retry();
-        setCreateFailed(scope.projectId);
-      }
-    } catch {
-      if (liveManuscript.current.projectId === scope.projectId) setCreateFailed(scope.projectId);
-    } finally {
-      creating.current.delete(scope.projectId);
-    }
+    if (!scope || !creation || primary) return;
+    createReturn.current = trigger;
+    creation.begin(scope.projectId);
+    dialogVisit.current = projectVisit.current;
+    setCreatingFor(scope.projectId);
   }
+
+  async function submitCreation() {
+    const scope = manuscripts.verifiedScope;
+    if (!scope || !creation || primary || creatingFor !== scope.projectId) return;
+    const visit = projectVisit.current;
+    // A manuscript created elsewhere reaches the list through its change event.
+    if (!(await creation.submit(scope))) return;
+    // A manuscript created after the window moved on stays unopened unless the researcher, back
+    // in its project, is waiting on it again in a reopened dialog.
+    const { waiting, opens } = createdOpening(
+      { projectId: scope.projectId, visit },
+      {
+        projectId: liveManuscript.current.projectId,
+        visit: projectVisit.current,
+        dialogVisit: dialogVisit.current,
+      },
+    );
+    if (waiting) dialogVisit.current = undefined;
+    setCreatingFor((pending) => (pending === scope.projectId ? undefined : pending));
+    manuscripts.retry();
+    if (opens) setCreatedFor(scope.projectId);
+  }
+  // A dialog belongs to the visit of the project it was opened in; returning to that project
+  // neither reopens it nor replays an earlier jump.
+  const projectVisit = useRef(0);
+  const dialogVisit = useRef<number>(undefined);
+  useEffect(() => {
+    projectVisit.current += 1;
+    dialogVisit.current = undefined;
+    setCreatingFor(undefined);
+    setCreatedFor(undefined);
+    setJump(undefined);
+  }, [projectScope]);
+  // Open the new manuscript only after the dialog has closed and returned focus, then focus its
+  // document surface once the reloaded collection supplies it.
+  const [focusCreated, setFocusCreated] = useState<string>();
+  useEffect(() => {
+    if (!createdFor) return;
+    setCreatedFor(undefined);
+    if (createdFor !== projectScope) return;
+    setFocusCreated(createdFor);
+    openDocument("manuscript");
+  }, [createdFor, openDocument, projectScope]);
+  useEffect(() => {
+    if (!focusCreated) return;
+    if (focusCreated !== projectScope) setFocusCreated(undefined);
+    else if (primary) {
+      setFocusCreated(undefined);
+      setJump({ draftId: primary.draftId });
+    }
+  }, [focusCreated, primary, projectScope]);
+  // Another window may create the manuscript: its existence settles this window's pending name.
+  useEffect(() => {
+    if (primary && projectScope) creation?.settle(projectScope);
+  }, [creation, primary, projectScope]);
 
   useLayoutEffect(() => {
     if (
@@ -1037,6 +1106,7 @@ export function WorkspaceChrome({
   }, [preferences, revealSourceRequest, state]);
 
   const text = (key: SimpleMessageKey) => message(locale, key);
+  const manuscriptLabel = primary?.title ?? text("manuscript.collection");
   useEffect(
     () =>
       commands.subscribe(() => {
@@ -1846,9 +1916,9 @@ export function WorkspaceChrome({
                         ? [
                             {
                               id: "manuscript",
-                              label: text("manuscript.collection"),
+                              label: manuscriptLabel,
                               closeLabel: message(locale, "workspace.closeDocument", {
-                                title: text("manuscript.collection"),
+                                title: manuscriptLabel,
                               }),
                               icon: <LucideGlyph name="file-text" size={16} />,
                               panelClassName: "workspace-manuscript-surface",
@@ -1889,15 +1959,12 @@ export function WorkspaceChrome({
                                     <button
                                       type="button"
                                       className="primitive-button"
-                                      onClick={() => {
-                                        void createPrimary();
+                                      onClick={(event) => {
+                                        startCreation(event.currentTarget);
                                       }}
                                     >
                                       {text("manuscript.create")}
                                     </button>
-                                  )}
-                                  {createFailed === projectScope && (
-                                    <p role="status">{text("manuscript.createFailed")}</p>
                                   )}
                                 </div>
                               ),
@@ -1996,6 +2063,7 @@ export function WorkspaceChrome({
                         activeHeading={activeOutline?.activeHeading}
                         headingLanguage={activeOutline?.language}
                         openManuscript={openManuscript}
+                        createManuscript={creation ? startCreation : undefined}
                         profile={
                           profile
                             ? {
@@ -2093,6 +2161,24 @@ export function WorkspaceChrome({
           );
         })}
       </main>
+      {creation && (
+        <ManuscriptCreateDialog
+          creation={creation}
+          projectId={creatingFor === projectScope && !primary ? creatingFor : undefined}
+          language={project?.documentLanguage}
+          locale={locale}
+          onClose={() => {
+            // Escape reaches the dialog even while Cancel is disabled; an unsettled request keeps it.
+            if (creatingFor && creation.draft(creatingFor).busy) return;
+            dialogVisit.current = undefined;
+            setCreatingFor(undefined);
+          }}
+          onSubmit={() => {
+            void submitCreation();
+          }}
+          returnFocusRef={createReturn}
+        />
+      )}
       {privateNotes && (
         <Dialog
           open={!!closingNote && noteDocuments.some((entry) => `note:${entry.key}` === closingNote)}

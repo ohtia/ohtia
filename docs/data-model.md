@@ -232,7 +232,7 @@ This increment creates, edits and reopens notes. Deleting a note, reordering not
 
 - `id`: stable manuscript identity.
 - `project_id`: the research project owning this manuscript.
-- `title`: a user-facing label, independent of an export filename.
+- `title`: the manuscript's workspace label, set when it is created and independent of an export filename. The label names the manuscript in the explorer and its document view. It holds 1 to 200 Unicode scalar values without U+0000 and without surrounding white space, the project-title bounds. The optional title heading inside the manuscript belongs to its canonical text: editing that heading leaves the label unchanged.
 - `current_revision_id`: the authoritative pointer to one committed revision of this same manuscript.
 
 Do not add another authoritative `markdown` column here merely to duplicate the current revision's text. Read current content through the referenced revision. An implementation can add rebuildable projections for performance, but they do not become independent editable copies.
