@@ -15,8 +15,20 @@ allowBuilds:
 
 storeDir: .cache/pnpm/store
 cacheDir: .cache/pnpm/cache
+# At 58 characters pnpm retains a 25-character prefix, before the '=' in node-gyp's patch marker.
+# Revisit this limit when removing the node-gyp patch.
+virtualStoreDirMaxLength: 58
 engineStrict: true
 saveExact: true
+
+# Migrate both packaging consumers while keeping the selected electron-builder line.
+overrides:
+  "app-builder-lib@26.18.x>tar": 8.1.5
+  "node-gyp@12.4.0>tar": 8.1.5
+
+# Remove when the resolved node-gyp release supports tar 8.
+patchedDependencies:
+  node-gyp@12.4.0: patches/node-gyp@12.4.0.patch
 
 # Commands must fail on drift instead of triggering an implicit install.
 verifyDepsBeforeRun: error
