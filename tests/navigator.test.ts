@@ -80,9 +80,8 @@ function stagePort(started: ResearchStageId | null = "onboarding") {
     ? { stageId: started, decisionId: `decision-${started}-1`, revision: 1 }
     : null;
   return {
-    readResearchStage: vi.fn(
-      ({ projectId, stageId }: { projectId: string; stageId: ResearchStageId }) =>
-        call(ok(snapshot(projectId, stageId, stageId === started ? 1 : 0, entry))),
+    readResearchStage: vi.fn(({ projectId, stageId }: ResearchInputs["stage.read"]) =>
+      call(ok(snapshot(projectId, stageId, stageId === started ? 1 : 0, entry))),
     ),
     readStageDecision: vi.fn(
       ({
@@ -168,10 +167,111 @@ describe("NavigatorController", () => {
     expect(port.transitionResearchStage).not.toHaveBeenCalled();
   });
 
+  it("keeps one stage read in flight while loading focus", async () => {
+    const port = stagePort();
+    const firstStage = deferred<Outcome<StageSnapshot>>();
+    const firstRecord = deferred<Outcome<StageDecision>>();
+    port.readResearchStage.mockReturnValueOnce({ result: firstStage.promise, cancel() {} });
+    port.readStageDecision.mockReturnValueOnce({ result: firstRecord.promise, cancel() {} });
+    const controller = new NavigatorController(port);
+    controller.attach(lease("project-a"), thesis);
+    controller.setSubscription("subscription-a");
+    await settle();
+
+    expect(port.readResearchFocus).toHaveBeenCalledOnce();
+    expect(port.readResearchStage).toHaveBeenCalledOnce();
+    expect(controller.snapshot()).toMatchObject({ reading: true, stages: undefined });
+
+    firstStage.resolve(ok(snapshot("project-a", "onboarding", 1)));
+    await settle();
+    expect(port.readStageDecision).toHaveBeenCalledOnce();
+    expect(port.readResearchStage).toHaveBeenCalledOnce();
+    expect(controller.snapshot().stages).toBeUndefined();
+
+    firstRecord.resolve(ok(record("project-a", "onboarding", 1)));
+    await settle();
+    expect(port.readResearchStage.mock.calls.map(([input]) => input.stageId)).toEqual(
+      researchStages,
+    );
+    expect(controller.snapshot().stages?.size).toBe(researchStages.length);
+  });
+
+  it("abandons the remaining stage reads when the same project gets a new subscription", async () => {
+    const port = stagePort(null);
+    const delayed = deferred<Outcome<StageSnapshot>>();
+    port.readResearchStage.mockReturnValueOnce({ result: delayed.promise, cancel() {} });
+    const controller = new NavigatorController(port);
+    controller.attach(lease("project-a"), thesis);
+    controller.setSubscription("subscription-old");
+    controller.setSubscription("subscription-new");
+    delayed.resolve(ok(snapshot("project-a", "onboarding", 1)));
+    await settle();
+
+    expect(port.readStageDecision).not.toHaveBeenCalled();
+    expect(port.readResearchStage.mock.calls.map(([input]) => input.subscriptionId)).toEqual([
+      "subscription-old",
+      ...researchStages.map(() => "subscription-new"),
+    ]);
+    expect(controller.snapshot().stages?.get("onboarding")?.snapshot.revision).toBe(0);
+  });
+
+  it("discards a stage record that arrives after its subscription changes", async () => {
+    const port = stagePort();
+    const delayed = deferred<Outcome<StageDecision>>();
+    port.readStageDecision.mockReturnValueOnce({ result: delayed.promise, cancel() {} });
+    const controller = new NavigatorController(port);
+    const committed: string[] = [];
+    controller.subscribe(() => {
+      const reason = controller.snapshot().stages?.get("onboarding")?.latest?.reason;
+      if (reason && reason !== committed.at(-1)) committed.push(reason);
+    });
+    controller.attach(lease("project-a"), thesis);
+    controller.setSubscription("subscription-old");
+    await settle();
+    expect(port.readStageDecision).toHaveBeenCalledOnce();
+    controller.setSubscription("subscription-new");
+    delayed.resolve(ok({ ...record("project-a", "onboarding", 1), reason: "Obsolete scope" }));
+    await settle();
+
+    expect(port.readResearchStage.mock.calls.map(([input]) => input.subscriptionId)).toEqual([
+      "subscription-old",
+      ...researchStages.map(() => "subscription-new"),
+    ]);
+    expect(committed).toEqual(["Start recording the thesis context."]);
+  });
+
+  it("finishes a queued refresh without publishing the superseded stage map", async () => {
+    const port = stagePort();
+    const laterStage = deferred<Outcome<StageSnapshot>>();
+    port.readResearchStage
+      .mockImplementationOnce(({ projectId, stageId }) => call(ok(snapshot(projectId, stageId))))
+      .mockReturnValueOnce({ result: laterStage.promise, cancel() {} });
+    const controller = new NavigatorController(port);
+    const committed: number[] = [];
+    controller.subscribe(() => {
+      const revision = controller.snapshot().stages?.get("onboarding")?.snapshot.revision;
+      if (revision !== undefined && revision !== committed.at(-1)) committed.push(revision);
+    });
+    controller.attach(lease("project-a"), thesis);
+    controller.setSubscription("subscription-a");
+    await settle();
+    expect(port.readResearchStage).toHaveBeenCalledTimes(2);
+    controller.retry();
+    const secondStage = port.readResearchStage.mock.calls[1]?.[0].stageId;
+    if (!secondStage) throw new Error("The second stage request did not start.");
+    laterStage.resolve(ok(snapshot("project-a", secondStage)));
+    await settle();
+
+    expect(port.readResearchStage).toHaveBeenCalledTimes(researchStages.length * 2);
+    expect(committed).toEqual([1]);
+    expect(controller.snapshot()).toMatchObject({ reading: false, readFailed: false });
+  });
+
   it("discards an old project's delayed reply after the selection changes", async () => {
     const port = stagePort(null);
     const delayed = deferred<Outcome<StageSnapshot>>();
-    port.readResearchStage.mockImplementationOnce(() => ({ result: delayed.promise, cancel() {} }));
+    const cancel = vi.fn();
+    port.readResearchStage.mockReturnValueOnce({ result: delayed.promise, cancel });
     const controller = new NavigatorController(port);
     let selectedA = true;
     const detach = controller.attach(
@@ -188,6 +288,11 @@ describe("NavigatorController", () => {
     await act(async () => {
       delayed.resolve(ok(snapshot("project-a", "onboarding", 3)));
     });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(port.readResearchStage.mock.calls.map(([input]) => input.projectId)).toEqual([
+      "project-a",
+      ...researchStages.map(() => "project-b"),
+    ]);
     const state = controller.snapshot();
     expect(state.projectId).toBe("project-b");
     expect(state.stages?.get("onboarding")?.snapshot.projectId).toBe("project-b");

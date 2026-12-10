@@ -6,6 +6,7 @@ import {
   type FocusSnapshot,
   type FoundationPort,
   type ResearchFocusAction,
+  type ResearchInputs,
   type PortCall,
   type ResearchStageId,
   type StageDecision,
@@ -416,19 +417,18 @@ export class NavigatorController {
 
   private async read(
     binding: Binding,
-    subscriptionId: string,
-    stageId: ResearchStageId,
-  ): Promise<NavigatorStage> {
-    const scope = { projectId: binding.lease.projectId, subscriptionId };
-    const snapshot = await this.call(binding, () =>
-      this.port.readResearchStage({ ...scope, stageId }),
-    );
-    if (!snapshot.ok || snapshot.value.projectId !== scope.projectId)
+    input: ResearchInputs["stage.read"],
+    current: () => boolean,
+  ): Promise<NavigatorStage | undefined> {
+    const snapshot = await this.call(binding, () => this.port.readResearchStage(input));
+    if (!current()) return;
+    if (!snapshot.ok || snapshot.value.projectId !== input.projectId)
       throw new Error("Stage unavailable.");
     if (snapshot.value.revision === 0) return { snapshot: snapshot.value, latest: null };
     const latest = await this.call(binding, () =>
-      this.port.readStageDecision({ ...scope, stageId, revision: snapshot.value.revision }),
+      this.port.readStageDecision({ ...input, revision: snapshot.value.revision }),
     );
+    if (!current()) return;
     if (!latest.ok || latest.value.decisionId !== snapshot.value.decisionId)
       throw new Error("Stage record unavailable.");
     return { snapshot: snapshot.value, latest: latest.value };
@@ -438,31 +438,29 @@ export class NavigatorController {
     const binding = this.binding;
     if (!this.current(binding) || !binding.subscriptionId || this.state.reading || !binding.stale)
       return;
-    const subscriptionId = binding.subscriptionId;
-    const observed = binding.observed;
+    const scope = { projectId: binding.lease.projectId, subscriptionId: binding.subscriptionId };
     const version = binding.scopeVersion;
+    const current = () => this.current(binding) && binding.scopeVersion === version;
+    const fresh = () => current() && !binding.stale;
     binding.stale = false;
     this.update({ reading: true, readFailed: false });
     try {
-      const entries = await Promise.all(
-        binding.steps.flatMap((step) =>
-          step.kind === "stage"
-            ? [this.read(binding, subscriptionId, step.id).then((view) => [step.id, view] as const)]
-            : [],
-        ),
-      );
-      if (!this.current(binding) || binding.scopeVersion !== version) return;
-      this.update({ stages: new Map(entries) });
+      const stages = new Map<ResearchStageId, NavigatorStage>();
+      // Leave room on the shared port for the selector and other reads during project opening.
+      for (const step of binding.steps) {
+        if (!current()) return;
+        if (step.kind !== "stage") continue;
+        const stage = await this.read(binding, { ...scope, stageId: step.id }, current);
+        if (!stage) return;
+        stages.set(step.id, stage);
+      }
+      if (fresh()) this.update({ stages });
     } catch {
-      if (this.current(binding) && binding.scopeVersion === version)
-        this.update({ readFailed: true });
+      if (fresh()) this.update({ readFailed: true });
     } finally {
       if (this.current(binding)) {
         this.update({ reading: false });
-        if (binding.scopeVersion !== version || binding.observed > observed) {
-          binding.stale = true;
-          void this.load();
-        }
+        if (!fresh()) void this.load();
       }
     }
   }
