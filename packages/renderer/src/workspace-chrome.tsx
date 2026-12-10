@@ -1841,6 +1841,7 @@ export function WorkspaceChrome({
                               projectType={project.projectType}
                               steps={navigatorSteps}
                               stages={navigatorState}
+                              focusActions={navigator}
                               retryStages={() => {
                                 navigator?.retry();
                               }}

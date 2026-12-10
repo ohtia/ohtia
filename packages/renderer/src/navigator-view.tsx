@@ -2,13 +2,20 @@ import { useId, useState, type ReactNode } from "react";
 import {
   formatDate,
   message,
+  researchFocusActions,
   type InterfaceLocale,
   type ProfileFields,
+  type ResearchFocusAction,
+  type ResearchStageId,
   type SimpleMessageKey,
   type WorkflowStep,
 } from "@ohtia/contracts";
 import { StageStatus, type Stage } from "./research-presentation.js";
-import type { NavigatorState } from "./navigator-controller.js";
+import type {
+  NavigatorController,
+  NavigatorFocusState,
+  NavigatorState,
+} from "./navigator-controller.js";
 import { profileSectionIds, unanswered, type ProfileSection } from "./thesis-profile-fields.js";
 import "./thesis-profile.css";
 import "./navigator.css";
@@ -139,6 +146,134 @@ function Schedule({
   );
 }
 
+type FocusActions = Pick<
+  NavigatorController,
+  "chooseFocus" | "confirmFocus" | "refreshFocus" | "reconcileFocus"
+>;
+
+function FocusControls({
+  locale,
+  state,
+  actions,
+  stageId,
+  stageName,
+  linkedStageName,
+  stageBusy,
+}: {
+  readonly locale: InterfaceLocale;
+  readonly state: NavigatorFocusState;
+  readonly actions: FocusActions;
+  readonly stageId: ResearchStageId | undefined;
+  readonly stageName: string | undefined;
+  readonly linkedStageName: string | undefined;
+  readonly stageBusy: boolean;
+}) {
+  const id = useId();
+  const text = (key: SimpleMessageKey) => message(locale, key);
+  const label = (action: ResearchFocusAction) => text(`navigator.focus.action.${action}`);
+  const { snapshot, draft, reading, readFailed, saving, notice } = state;
+  const focus = snapshot?.focus;
+  const needsReview = !!snapshot && (snapshot.changedFields.length > 0 || snapshot.stageChanged);
+  const available = snapshot?.availableActions ?? [];
+  const selectionAvailable = !!draft && available.includes(draft.action);
+  return (
+    <section className="navigator-focus" aria-labelledby={id}>
+      <h3 id={id}>{text("navigator.focus.title")}</h3>
+      {focus?.suggestion ? (
+        <p className="navigator-focus-current" lang={focus.suggestion.locale} dir="auto">
+          {focus.suggestion.wording}
+        </p>
+      ) : (
+        <p className="navigator-focus-current">
+          {focus ? label(focus.action) : snapshot ? text("navigator.focus.empty") : null}
+        </p>
+      )}
+      <p role="status">
+        {saving
+          ? text("navigator.focus.saving")
+          : notice
+            ? text(`navigator.focus.notice.${notice}`)
+            : !snapshot && !readFailed
+              ? text("navigator.focus.loading")
+              : null}
+      </p>
+      {needsReview && (
+        <div>
+          <p>{text("navigator.focus.review")}</p>
+          <ul>
+            {snapshot.changedFields.map((field) => (
+              <li key={field}>{text(`profile.field.${field}`)}</li>
+            ))}
+            {snapshot.stageChanged && linkedStageName && <li>{linkedStageName}</li>}
+          </ul>
+        </div>
+      )}
+      {readFailed && (
+        <div className="navigator-failure">
+          <p>{text("navigator.focus.readFailed")}</p>
+          <button
+            type="button"
+            className="primitive-button"
+            onClick={() => void actions.refreshFocus()}
+          >
+            {text("retry")}
+          </button>
+        </div>
+      )}
+      {snapshot && (
+        <div className="navigator-focus-controls primitive-field">
+          <label htmlFor={`${id}-activity`}>{text("navigator.focus.activity")}</label>
+          <select
+            id={`${id}-activity`}
+            value={draft?.action ?? ""}
+            disabled={saving || !!draft?.pending}
+            aria-describedby={stageName ? `${id}-scope` : undefined}
+            onChange={(event) => {
+              actions.chooseFocus(
+                researchFocusActions.find((action) => action === event.currentTarget.value),
+              );
+            }}
+          >
+            <option value="">{text("navigator.focus.choose")}</option>
+            {available.map((action) => (
+              <option key={action} value={action}>
+                {label(action)}
+              </option>
+            ))}
+            {draft && !selectionAvailable && (
+              <option value={draft.action} disabled>
+                {label(draft.action)}
+              </option>
+            )}
+          </select>
+          {stageName && (
+            <p id={`${id}-scope`}>
+              {message(locale, "navigator.focus.scope", { stage: stageName })}
+            </p>
+          )}
+          {draft && !selectionAvailable && <p>{text("navigator.focus.activityUnavailable")}</p>}
+        </div>
+      )}
+      {(snapshot || draft?.pending) && (
+        <button
+          type="button"
+          className="primitive-button"
+          aria-disabled={
+            draft?.pending ? saving : !selectionAvailable || reading || readFailed || stageBusy
+          }
+          aria-describedby={!draft?.pending && stageName ? `${id}-scope` : undefined}
+          onClick={() => {
+            if (draft?.pending) actions.reconcileFocus();
+            else actions.confirmFocus(stageId);
+          }}
+        >
+          {text(draft?.pending ? "navigator.focus.check" : "navigator.focus.confirm")}
+        </button>
+      )}
+    </section>
+  );
+}
+
 export interface NavigatorViewProps {
   readonly locale: InterfaceLocale;
   readonly title: string;
@@ -147,6 +282,7 @@ export interface NavigatorViewProps {
   readonly steps: readonly WorkflowStep[];
   readonly stages: NavigatorState;
   readonly retryStages: () => void;
+  readonly focusActions?: FocusActions | undefined;
   readonly profile: NavigatorProfile;
   readonly openProfile: (section?: ProfileSection) => void;
   /** Eligible controls for a stage, or `null` when there are none; the area is then absent. */
@@ -163,6 +299,7 @@ export function NavigatorView({
   steps,
   stages,
   retryStages,
+  focusActions,
   profile,
   openProfile,
   stageActions,
@@ -184,12 +321,24 @@ export function NavigatorView({
           : {
               id: step.id,
               name: name(step),
+              focus: stages.focus?.snapshot?.focus?.inputs.stage?.stageId === step.id,
               state: views.get(step.id)?.snapshot.state ?? "not-started",
             },
       )
     : [];
   const view = selected?.kind === "stage" ? views?.get(selected.id) : undefined;
+  const focusStageId = stages.focus?.snapshot?.focus?.inputs.stage?.stageId;
+  const linkedStage = steps.find((step) => step.kind === "stage" && step.id === focusStageId);
   const latest = view?.latest;
+  const activeFocusSteps = steps.filter(
+    (step): step is Extract<WorkflowStep, { kind: "stage" }> => {
+      if (step.kind !== "stage") return false;
+      const stage = views?.get(step.id)?.snapshot;
+      return stage?.state === "in-progress" && stage.enter !== "workflow_unavailable";
+    },
+  );
+  const focusStage =
+    activeFocusSteps.find((step) => step.id === latestEntry?.stageId) ?? activeFocusSteps[0];
   const actions = selected ? stageActions?.(selected) : undefined;
   const hasActions =
     actions !== undefined &&
@@ -210,6 +359,17 @@ export function NavigatorView({
           </p>
         )}
       </header>
+      {stages.focus && focusActions && (
+        <FocusControls
+          locale={locale}
+          state={stages.focus}
+          actions={focusActions}
+          stageId={focusStage?.id}
+          stageName={focusStage && name(focusStage)}
+          linkedStageName={linkedStage && name(linkedStage)}
+          stageBusy={!views || stages.reading || stages.readFailed}
+        />
+      )}
       <Schedule
         locale={locale}
         profile={profile}
@@ -233,6 +393,7 @@ export function NavigatorView({
             label={text("navigator.stages")}
             stages={items}
             labels={{
+              focus: text("navigator.focus.marker"),
               state: {
                 "not-started": text("navigator.state.notStarted"),
                 "in-progress": text("navigator.state.inProgress"),

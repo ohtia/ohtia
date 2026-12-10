@@ -112,6 +112,20 @@ try {
   page = await start();
   receipt.locale = await page.locator("html").getAttribute("lang");
   await selectProject(page, originalTitle);
+  const focus = () =>
+    documentArea(page).getByRole("region", { name: text("navigator.focus.title") });
+  const focusActivity = () => focus().getByLabel(text("navigator.focus.activity"));
+  await expect(focus()).toContainText(text("navigator.focus.empty"));
+  await focusActivity().focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(focusActivity()).toHaveValue("capture_context");
+  await expect(focus()).toContainText(text("navigator.focus.empty"));
+  await page.keyboard.press("Tab");
+  const confirmFocus = button(focus(), "navigator.focus.confirm");
+  await expect(confirmFocus).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(focus().getByRole("status")).toHaveText(text("navigator.focus.notice.saved"));
+  record("explicit-focus-before-stage-entry-without-provider");
   await openProfile(page);
   await expect(profile(page)).toContainText(text("profile.unset"));
   await expect(page.locator(".project-explorer")).toContainText(
@@ -239,6 +253,20 @@ try {
       expect(spans).toBeLessThanOrEqual(1);
       await page.screenshot({ path: path.join(attempt, `profile-${appearance}.png`) });
     }
+    await tab(page, "workspace.navigator").press("Enter");
+    await expect(focusActivity()).toBeVisible();
+    for (const appearance of ["light", "dark"]) {
+      await page.evaluate(
+        (appearance) => (document.documentElement.dataset.appearance = appearance),
+        appearance,
+      );
+      const { scrollWidth, clientWidth } = await focus().evaluate((node) => ({
+        scrollWidth: node.scrollWidth,
+        clientWidth: node.clientWidth,
+      }));
+      expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
+    }
+    record("narrow-navigator-focus-reflow-both-themes");
   } finally {
     await native.dispose();
   }
@@ -272,6 +300,10 @@ try {
     await expect(overview().locator(".research-stages")).toBeVisible();
   };
   await showNavigator();
+  await expect(focus().locator(".navigator-focus-current")).toHaveText(
+    text("navigator.focus.action.capture_context"),
+  );
+  await expect(focus()).toContainText(text("navigator.focus.review"));
   await expect(deadlineText()).toContainText(text("navigator.deadline.unknown"));
   const steps = overview().locator(".research-stage-select");
   await expect(steps).toHaveCount(8);
@@ -287,6 +319,13 @@ try {
   await expect(steps.nth(1)).toHaveAttribute("aria-pressed", "true");
   await expect(overview().locator(".navigator-stage")).toContainText(text("navigator.laterStage"));
   await expect(steps.first()).toContainText(text("navigator.state.notStarted"));
+  await focusActivity().selectOption("write_manuscript");
+  await button(focus(), "navigator.focus.confirm").press("Enter");
+  await expect(focus().locator(".navigator-focus-current")).toHaveText(
+    text("navigator.focus.action.write_manuscript"),
+  );
+  await expect(overview().locator(".navigator-stage")).toContainText(text("navigator.laterStage"));
+  record("focus-review-after-profile-change-and-explicit-local-override-with-unavailable-workflow");
 
   await openFromNavigator(page, "schedule", "schedule");
   await editSection(page, "schedule");
@@ -311,6 +350,7 @@ try {
   await selectProject(page, otherTitle);
   await showNavigator();
   await expect(overview().locator("h2")).toHaveText(otherTitle);
+  await expect(focus()).toContainText(text("navigator.focus.empty"));
   await expect(deadlineText()).toContainText(text("navigator.deadline.pending"));
   await selectProject(page, originalTitle);
   await showNavigator();
@@ -325,6 +365,9 @@ try {
       timeZone,
     );
     await expect(deadlineText()).toContainText(calendar);
+    await expect(focus().locator(".navigator-focus-current")).toHaveText(
+      text("navigator.focus.action.write_manuscript"),
+    );
     receipt.timeZones.push(timeZone);
   }
   record("navigator-deadline-states-stage-map-keyboard-project-switch-and-time-zones");

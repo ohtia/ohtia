@@ -221,6 +221,7 @@ export interface ResearchPayloads {
   readonly "manuscript.save": import("./manuscript.js").ManuscriptSavePayload;
   readonly "privateNote.create": import("./private-note.js").PrivateNoteCreatePayload;
   readonly "privateNote.save": import("./private-note.js").PrivateNoteSavePayload;
+  readonly "focus.select": import("./research-focus.js").FocusPayload;
   readonly "stage.transition": import("./research-stage.js").StageTransitionPayload;
   readonly "project.confirmSetup": { readonly proposalId: string };
   readonly "project.rejectSetup": { readonly proposalId: string };
@@ -249,6 +250,7 @@ export interface ResearchResult {
   readonly resultId: string;
   readonly outcome?: PlanOutcome;
   readonly titleChange?: ProjectTitleChange;
+  readonly focus?: import("./research-focus.js").ResearchFocus;
   readonly profileReview?: import("./profile-review.js").ProfileReview;
   readonly profileChange?: import("./thesis-profile.js").ProfileChange;
   readonly manuscriptChange?: import("./manuscript.js").ManuscriptWriteResult["manuscriptChange"];
@@ -307,6 +309,7 @@ export const researchCommands = [
   "privateNote.create",
   "privateNote.save",
   "stage.transition",
+  "focus.select",
   "project.confirmSetup",
   "project.rejectSetup",
   "conversation.start",

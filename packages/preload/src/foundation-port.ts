@@ -307,6 +307,7 @@ export function createFoundationPort(
             entry.request.operation === "profile.save" ||
               entry.request.operation === "profile.review" ||
               entry.request.operation === "stage.transition" ||
+              entry.request.operation === "focus.select" ||
               entry.request.operation === "manuscript.create" ||
               entry.request.operation === "manuscript.save" ||
               entry.request.operation === "privateNote.create" ||
@@ -636,6 +637,9 @@ export function createFoundationPort(
     createPrivateNote: (id, input) => call("privateNote.create", input, id),
     savePrivateNote: (id, input) => call("privateNote.save", input, id),
     readPrivateNoteReceipt: (input) => call("privateNote.receipt", input),
+    readResearchFocus: (input) => call("focus.read", input),
+    selectResearchFocus: (id, input) => call("focus.select", input, id),
+    readFocusReceipt: (input) => call("focus.receipt", input),
     readResearchStage: (input) => call("stage.read", input),
     readStageDecision: (input) => call("stage.history", input),
     transitionResearchStage: (id, input) => call("stage.transition", input, id),

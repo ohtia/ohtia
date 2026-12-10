@@ -448,6 +448,15 @@
       },
       "effective_model_evidence": "The implementation turn's runtime record identifies gpt-6.2-sol.",
       "human_linguistic_review": null
+    },
+    {
+      "scope": "navigator.focus.* messages for STORY-004-007 in every supported locale",
+      "producer": {
+        "agent": "codex",
+        "effective_model": null
+      },
+      "effective_model_evidence": "The implementation runtime does not expose a confirmed effective model identifier.",
+      "human_linguistic_review": null
     }
   ]
 }

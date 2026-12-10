@@ -1,11 +1,21 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  decodeText,
+  encodeEnvelope,
   encodeProfileContent,
+  type Envelope,
+  type FocusIntent,
+  type FocusReceipt,
+  type FocusSnapshot,
+  type ResearchInputs,
+  type ResearchOperation,
+  type ResearchOutputs,
   failure,
   policyId,
+  researchResultMatches,
   researchStages,
   staleRevision,
   type DiagnosticEvent,
@@ -15,7 +25,12 @@ import {
   type StageTransitionDetails,
 } from "@ohtia/contracts";
 import { bytes, identifier, newId } from "../packages/utility/src/research.js";
-import { preResearchStageSql } from "../tooling/storage-legacy-consultation-fixture.mjs";
+import type { DurableProvider } from "../packages/utility/src/durable-provider.js";
+import { ResearchService } from "../packages/utility/src/research-service.js";
+import {
+  preResearchFocusSql,
+  preResearchStageSql,
+} from "../tooling/storage-legacy-consultation-fixture.mjs";
 import { proposeSetup } from "./fixtures/project-setup.js";
 import { storageFixture } from "./fixtures/storage.js";
 
@@ -187,7 +202,7 @@ describe("research stage decisions in file-backed SQLite", () => {
     prior.close();
     await f.store.open();
     const upgraded = f.raw();
-    expect(upgraded.pragma("user_version", { simple: true })).toBe(45);
+    expect(upgraded.pragma("user_version", { simple: true })).toBe(46);
     upgraded.close();
     const checkpointDir = path.join(f.root, "recovery", "migrations");
     expect(
@@ -555,5 +570,422 @@ describe("research stage decisions in file-backed SQLite", () => {
       exactProfile: { ok: true, value: { profile: { revisionId: oldProfile } } },
       replay: { ok: true, value: saved },
     });
+  });
+});
+
+function focusChoice(projectId: string, operationId: string, intent: Partial<FocusIntent> = {}) {
+  return {
+    command: "focus.select",
+    operationId,
+    payload: {
+      projectId,
+      intent: {
+        expectedRevision: 0,
+        action: "capture_context",
+        inputs: { profileRevisionId: null, stage: null },
+        suggestion: null,
+        ...intent,
+      },
+    },
+  } as const;
+}
+
+async function focusSnapshot(f: Fixture, projectId: string, revision: number | null = null) {
+  return value(
+    await f.store.readResearch({
+      ...authority,
+      operation: "focus.read",
+      payload: { projectId, subscriptionId, revision },
+    }),
+  ) as FocusSnapshot;
+}
+
+describe("research focus in file-backed SQLite", () => {
+  it("upgrades the previous schema, preserves independent stage state and appends choices with exact receipts", async () => {
+    const f = storageFixture();
+    await f.store.open();
+    const projectId = await confirmed(f, "focus-upgrade");
+    const foreign = await confirmed(f, "focus-foreign");
+    const originalProfile = value(await f.store.executeResearchCommand(profile(projectId, 0)));
+    const profileId = originalProfile.profileChange!.revision.revisionId;
+    await f.store.close();
+    const prior = f.raw();
+    prior.exec(preResearchFocusSql);
+    expect(prior.pragma("user_version", { simple: true })).toBe(45);
+    prior.close();
+    await f.store.open();
+    expect(await focusSnapshot(f, projectId)).toMatchObject({
+      currentProfileRevisionId: profileId,
+      focus: null,
+    });
+    const first = focusChoice(projectId, "first-focus", {
+      inputs: { profileRevisionId: profileId, stage: null },
+    });
+    const initial = value(await f.store.executeResearchCommand(first));
+    expect(initial.focus).toMatchObject({
+      revision: 1,
+      action: "capture_context",
+      actor: "researcher",
+    });
+    expect(value(await snapshot(f, projectId))).toMatchObject({
+      state: "not-started",
+      revision: 0,
+    });
+    const saved = value(await f.store.executeResearchCommand(profile(projectId, 1)));
+    const editedId = saved.profileChange!.revision.revisionId;
+    expect((await focusSnapshot(f, projectId)).changedFields).toEqual(["topic"]);
+    const stale = focusChoice(projectId, "stale-focus", {
+      expectedRevision: 1,
+      inputs: { profileRevisionId: profileId, stage: null },
+    });
+    expect(await f.store.executeResearchCommand(stale)).toEqual(failure("input_changed"));
+    const stage = value(
+      await f.store.executeResearchCommand(enter(projectId, { profileRevisionId: editedId })),
+    );
+    const stageRef = { stageId, decisionId: stage.resultId, revision: 1 } as const;
+    const inputs = { profileRevisionId: editedId, stage: stageRef };
+    const suggestion = {
+      actionId: "ask-question-1",
+      wording: "Préciser la question retenue",
+      locale: "fr-FR",
+      inputs,
+    } as const;
+    const second = focusChoice(projectId, "second-focus", {
+      expectedRevision: 1,
+      action: "clarify_question",
+      inputs,
+      suggestion,
+    });
+    expect(
+      await f.store.executeResearchCommand(
+        focusChoice(foreign, "wrong-stage", {
+          inputs: { profileRevisionId: null, stage: stageRef },
+        }),
+      ),
+    ).toEqual(failure("input_changed"));
+    expect(
+      await f.store.executeResearchCommand(
+        focusChoice(projectId, "missing-work", {
+          expectedRevision: 1,
+          action: "review_existing_work",
+          inputs,
+        }),
+      ),
+    ).toEqual(failure("input_changed"));
+    expect(
+      await f.store.executeResearchCommand(
+        focusChoice(projectId, "wrong-suggestion", {
+          ...second.payload.intent,
+          suggestion: { ...suggestion, inputs: { ...inputs, stage: null } },
+        }),
+      ),
+    ).toEqual(failure("invalid_message"));
+    const concurrent = focusChoice(projectId, "concurrent-focus", {
+      expectedRevision: 1,
+      action: "take_notes",
+      inputs,
+    });
+    const [chosen, competing] = await Promise.all([
+      f.store.executeResearchCommand(second),
+      f.store.executeResearchCommand(concurrent),
+    ]);
+    expect(competing).toEqual(failure("busy"));
+    expect(await f.store.executeResearchCommand(concurrent)).toEqual(staleRevision(2));
+    const committed = value(chosen);
+    await f.store.close();
+    await f.store.open();
+    expect(await focusSnapshot(f, projectId)).toMatchObject({
+      focus: { suggestion, revision: 2, inputs },
+      changedFields: [],
+      stageChanged: false,
+    });
+    expect((await focusSnapshot(f, projectId, 1)).focus).toEqual(initial.focus);
+    expect(await f.store.executeResearchCommand(first)).toEqual({ ok: true, value: initial });
+    expect(
+      await f.store.executeResearchCommand({
+        ...first,
+        payload: { ...first.payload, intent: { ...first.payload.intent, action: "take_notes" } },
+      }),
+    ).toEqual(failure("operation_conflict"));
+    const receipt = value(
+      await f.store.readResearch({
+        ...authority,
+        operation: "focus.receipt",
+        payload: { ...second.payload, subscriptionId, operationId: second.operationId },
+      }),
+    ) as FocusReceipt;
+    expect(receipt.receipt).toEqual(committed);
+    value(
+      await f.store.executeResearchCommand({
+        command: "profile.save",
+        operationId: "focus-suggestion-context",
+        payload: {
+          projectId,
+          expectedRevision: 2,
+          patch: encodeProfileContent({
+            schemaVersion: 2,
+            fields: { deadline: { state: "unknown" } },
+          }),
+        },
+      }),
+    );
+    expect(await focusSnapshot(f, projectId)).toMatchObject({
+      focus: { suggestion, revision: 2 },
+      changedFields: ["deadline"],
+    });
+  });
+
+  it("retains related edits across restoration and keeps local writing feasible during stage changes", async () => {
+    const f = storageFixture();
+    await f.store.open();
+    const projectId = await confirmed(f, "returning");
+    const initial = value(await f.store.executeResearchCommand(profile(projectId, 0)));
+    const initialId = initial.profileChange!.revision.revisionId;
+    const stage = value(
+      await f.store.executeResearchCommand(enter(projectId, { profileRevisionId: initialId })),
+    );
+    const inputs = {
+      profileRevisionId: initialId,
+      stage: { stageId, decisionId: stage.resultId, revision: 1 },
+    } as const;
+    value(
+      await f.store.executeResearchCommand(
+        focusChoice(projectId, "returning-focus", {
+          action: "clarify_question",
+          inputs,
+        }),
+      ),
+    );
+    value(await f.store.executeResearchCommand(profile(projectId, 1)));
+    const restored = value(
+      await f.store.executeResearchCommand({
+        ...profile(projectId, 0),
+        operationId: "restore-profile",
+        payload: { ...profile(projectId, 0).payload, expectedRevision: 2 },
+      }),
+    ).profileChange!.revision.revisionId;
+    const message = await researcherMessage(f, projectId);
+    const done = persistReviewedCompletion(f, projectId, stage.resultId, restored, message.id);
+    expect(await focusSnapshot(f, projectId)).toMatchObject({
+      changedFields: ["topic"],
+      stageChanged: true,
+      availableActions: expect.arrayContaining(["write_manuscript", "take_notes"]),
+    });
+    const reopened = value(
+      await f.store.executeResearchCommand({
+        ...enter(projectId),
+        operationId: "reopen-current-focus",
+        payload: {
+          ...enter(projectId).payload,
+          expectedRevision: 2,
+          decision: {
+            ...enter(projectId).payload.decision,
+            profileRevisionId: restored,
+            transition: {
+              kind: "reopen",
+              reviewedDecisionId: done,
+              nextReviewCondition: "Check draft.",
+            },
+          },
+        },
+      }),
+    );
+    expect(value(await snapshot(f, projectId))).toMatchObject({
+      latestEntry: { stageId, decisionId: reopened.resultId, revision: 3 },
+    });
+    const replacement = focusChoice(projectId, "write-current-focus", {
+      expectedRevision: 1,
+      action: "write_manuscript",
+      inputs: { profileRevisionId: restored, stage: null },
+    });
+    const db = f.raw();
+    db.exec(`CREATE TRIGGER reject_focus_receipt BEFORE INSERT ON command_receipts
+      WHEN NEW.command='focus.select' BEGIN SELECT RAISE(ABORT,'Synthetic rejection'); END`);
+    expect(await f.store.executeResearchCommand(replacement)).toEqual(failure("storage_failed"));
+    db.exec("DROP TRIGGER reject_focus_receipt");
+    db.close();
+    expect((await focusSnapshot(f, projectId)).focus?.revision).toBe(1);
+    value(await f.store.executeResearchCommand(replacement));
+    expect((await focusSnapshot(f, projectId)).focus?.action).toBe("write_manuscript");
+  });
+
+  it("enforces the focus history and receipt constraints in SQLite", async () => {
+    const f = storageFixture();
+    await f.store.open();
+    const projectId = await confirmed(f, "focus-constraints");
+    const other = await confirmed(f, "foreign-focus-constraints");
+    const saved = value(await f.store.executeResearchCommand(profile(projectId, 0)));
+    const profileId = saved.resultId;
+    const stage = value(
+      await f.store.executeResearchCommand(enter(projectId, { profileRevisionId: profileId })),
+    );
+    const selected = value(
+      await f.store.executeResearchCommand(
+        focusChoice(projectId, "checked-focus", {
+          inputs: {
+            profileRevisionId: profileId,
+            stage: { stageId, revision: 1, decisionId: stage.resultId },
+          },
+        }),
+      ),
+    );
+    const db = f.raw();
+    const candidate = newId();
+    const timestamp = "2026-01-01T11:00:00.000Z";
+    try {
+      db.pragma("foreign_keys = ON");
+      const insert = db.prepare(`INSERT INTO research_focus_revisions
+        (id,project_id,revision,action,profile_revision_id,stage,stage_decision_id,stage_revision,actor,observed_at,operation_id)
+        VALUES (?, ?, ?, 'take_notes', ?, ?, ?, ?, 'researcher', ?, 'synthetic-focus')`);
+      const attempt = (
+        owner: string,
+        revision: number,
+        profileVersion: string | null,
+        stageDecision: string | null,
+        stageRevision: number | null,
+      ) =>
+        insert.run(
+          candidate,
+          bytes(owner),
+          revision,
+          profileVersion ? bytes(profileVersion) : null,
+          stageDecision ? stageId : null,
+          stageDecision ? bytes(stageDecision) : null,
+          stageRevision,
+          timestamp,
+        );
+      expect(() => attempt(projectId, 1, profileId, null, null)).toThrow(
+        /Invalid research focus inputs/,
+      );
+      expect(() => attempt(other, 1, profileId, null, null)).toThrow(
+        /Invalid research focus inputs/,
+      );
+      expect(() => attempt(other, 1, null, stage.resultId, 1)).toThrow(
+        /Invalid research focus inputs/,
+      );
+      expect(() =>
+        db
+          .prepare("UPDATE research_focus_revisions SET action='take_notes' WHERE id=?")
+          .run(bytes(selected.resultId)),
+      ).toThrow(/Immutable research focus revision/);
+      expect(() =>
+        db.prepare("DELETE FROM research_focus_revisions WHERE id=?").run(bytes(selected.resultId)),
+      ).toThrow(/Immutable research focus revision/);
+
+      const edited = value(await f.store.executeResearchCommand(profile(projectId, 1)));
+      const evidence = await researcherMessage(f, projectId);
+      const completed = persistReviewedCompletion(
+        f,
+        projectId,
+        stage.resultId,
+        edited.resultId,
+        evidence.id,
+      );
+      expect(() => attempt(projectId, 2, profileId, null, null)).toThrow(
+        /Invalid research focus inputs/,
+      );
+      expect(() => attempt(projectId, 2, edited.resultId, stage.resultId, 1)).toThrow(
+        /Invalid research focus inputs/,
+      );
+      expect(() => attempt(projectId, 2, edited.resultId, completed, 2)).toThrow(
+        /Invalid research focus inputs/,
+      );
+
+      const insertReceipt = db.prepare(`INSERT INTO command_receipts
+        (operation_id,command,payload_sha256,result_id,created_at)
+        VALUES (?, 'focus.select', zeroblob(32), ?, ?)`);
+      expect(() => insertReceipt.run("no-focus", candidate, timestamp)).toThrow(
+        /Invalid research focus receipt/,
+      );
+      expect(
+        db.transaction(() => {
+          attempt(projectId, 2, edited.resultId, null, null);
+          insertReceipt.run("synthetic-focus", bytes(selected.resultId), timestamp);
+        }),
+      ).toThrow(/Invalid research focus receipt/);
+      expect(db.prepare("SELECT count(*) FROM research_focus_revisions").pluck().get()).toBe(1);
+      expect(db.pragma("foreign_key_check")).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("uses the scoped research wire for choices, subscriptions and replay without invoking a provider", async () => {
+    const f = storageFixture();
+    await f.store.open();
+    const projectId = await confirmed(f, "focus-ipc");
+    const foreign = await confirmed(f, "focus-ipc-foreign");
+    const wire: Envelope[] = [];
+    const pump = vi.fn();
+    const service = new ResearchService(
+      f.store,
+      "service",
+      (envelope) => {
+        wire.push(value(decodeText(value(encodeEnvelope(envelope)))));
+      },
+      { pump } as unknown as DurableProvider,
+      vi.fn(),
+    );
+    async function send<K extends ResearchOperation>(
+      operation: K,
+      payload: ResearchInputs[K],
+      operationId: string,
+    ) {
+      const request = {
+        ...authority,
+        operation,
+        requestId: `request-${wire.length}`,
+        operationId,
+        payload,
+      } as Extract<Request, { operation: K }>;
+      await service.dispatch(value(decodeText(value(encodeEnvelope(request)))) as Request);
+      const result = wire.findLast(
+        (event) => event.kind === "result" && event.requestId === request.requestId,
+      );
+      if (!result || result.kind !== "result") throw new Error("Missing research response.");
+      return result.payload as Outcome<ResearchOutputs[K]>;
+    }
+    const scope = { projectId, subscriptionId };
+    value(await send("research.subscribe", { ...scope, conversationId: null }, "subscribe"));
+    const command = focusChoice(projectId, "wire-focus", { action: "take_notes" });
+    const payload = { ...scope, intent: command.payload.intent };
+    expect(await send("focus.select", { ...payload, projectId: foreign }, "foreign")).toEqual(
+      failure("unauthorized"),
+    );
+    const committed = value(await send("focus.select", payload, command.operationId));
+    expect(researchResultMatches("focus.select", payload, committed, command.operationId)).toBe(
+      true,
+    );
+    expect(researchResultMatches("focus.select", payload, committed, "unrelated-operation")).toBe(
+      false,
+    );
+    expect(
+      researchResultMatches(
+        "focus.select",
+        {
+          ...payload,
+          intent: { ...payload.intent, action: "write_manuscript" },
+        },
+        committed,
+        command.operationId,
+      ),
+    ).toBe(false);
+    expect(value(await send("focus.read", { ...scope, revision: null }, "read")).focus).toEqual(
+      committed.focus,
+    );
+    expect(
+      value(await send("focus.receipt", { ...payload, operationId: command.operationId }, "check"))
+        .receipt,
+    ).toEqual(committed);
+    expect(value(await send("focus.select", payload, command.operationId))).toEqual(committed);
+    const changes = wire.filter(
+      (event) =>
+        event.kind === "event" &&
+        event.topic === "research" &&
+        event.payload.kind === "changed" &&
+        event.payload.record === "researchFocus",
+    );
+    expect(changes).toMatchObject([{ subscriptionId, payload: { id: projectId, revision: 1 } }]);
+    expect(pump).not.toHaveBeenCalled();
   });
 });

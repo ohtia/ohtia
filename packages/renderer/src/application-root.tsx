@@ -200,8 +200,12 @@ function ApplicationContent({ bridge }: { readonly bridge: DesktopBridge }) {
         if (notice === "ready" || !notice.ok || notice.value.kind !== "changed") return;
         const { record, id, revision } = notice.value;
         if (record === "project") projects.noteProject();
-        if (record === "profile" && id === conversation.snapshot().scope.projectId)
+        if (record === "profile" && id === conversation.snapshot().scope.projectId) {
           profileDrafts.get(id)?.changed(revision);
+          navigator.focusChanged(id, record, revision);
+        }
+        if (record === "researchFocus" && id === conversation.snapshot().scope.projectId)
+          navigator.focusChanged(id, record, revision);
         if (record === "profileReview" && id === conversation.snapshot().scope.projectId)
           profileDrafts.get(id)?.reviewChanged(revision);
         if (record === "researchStage" && id === conversation.snapshot().scope.projectId)

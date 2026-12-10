@@ -7,6 +7,8 @@ import {
   diagnosticBundleHeader,
   diagnosticBundleFooter,
   decodeText,
+  encodeEnvelope,
+  isFocusWrite,
   portLimits,
   failure,
   type DesktopBridge,
@@ -1522,7 +1524,8 @@ it("carries persisted research through the sandbox entry and revokes scoped stre
           reply.ok &&
           reply.value.kind === "result" &&
           (reply.value.operation === "stage.transition" ||
-            reply.value.operation === "manuscript.save")
+            reply.value.operation === "manuscript.save" ||
+            reply.value.operation === "focus.select")
         ) {
           heldScopedReplies.set(reply.value.operation, text);
           return;
@@ -1640,6 +1643,49 @@ it("carries persisted research through the sandbox entry and revokes scoped stre
         port.readProfileReviewReceipt({ ...reviewInput, operationId: reviewOperationId }),
       ),
     ).toMatchObject({ projectId, receipt: review });
+    const focusOperation = "entry-focus-choice";
+    const focusInput = {
+      ...profileScope,
+      intent: {
+        expectedRevision: 0,
+        action: "take_notes",
+        inputs: { profileRevisionId: savedProfile.resultId, stage: null },
+        suggestion: null,
+      },
+    } as const;
+    expect(
+      await expectValue(port.readResearchFocus({ ...profileScope, revision: null })),
+    ).toMatchObject({ focus: null, currentProfileRevisionId: savedProfile.resultId });
+    holdScopedReplies = true;
+    const savingFocus = port.selectResearchFocus(focusOperation, focusInput);
+    await service.drain();
+    holdScopedReplies = false;
+    const focusReply = decodeText(heldScopedReplies.get("focus.select") ?? "");
+    heldScopedReplies.delete("focus.select");
+    if (
+      !focusReply.ok ||
+      focusReply.value.kind !== "result" ||
+      !focusReply.value.payload.ok ||
+      !isFocusWrite(focusReply.value.payload.value)
+    )
+      throw new Error("Expected a focus confirmation.");
+    const writtenFocus = focusReply.value.payload.value;
+    const wrongFocus = encodeEnvelope({
+      ...focusReply.value,
+      payload: {
+        ok: true,
+        value: { ...writtenFocus, focus: { ...writtenFocus.focus, action: "write_manuscript" } },
+      },
+    });
+    if (!wrongFocus.ok) throw new Error("Expected a well-formed mismatched confirmation.");
+    h.ipcRenderer.emit(desktopChannels.reply, {}, wrongFocus.value);
+    expect(await savingFocus.result).toEqual(failure("uncertain"));
+    expect(
+      await expectValue(port.readFocusReceipt({ ...focusInput, operationId: focusOperation })),
+    ).toMatchObject({ receipt: writtenFocus });
+    expect(
+      await expectValue(port.readResearchFocus({ ...profileScope, revision: null })),
+    ).toMatchObject({ focus: writtenFocus.focus });
     const manuscript = await expectValue(
       port.createManuscript("entry-create-draft", { ...profileScope, title: "Manuscript label" }),
     );

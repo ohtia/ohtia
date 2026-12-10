@@ -109,6 +109,16 @@ import {
   type ProfileReviewWrite,
 } from "./profile-review.js";
 
+import {
+  isFocusIntent,
+  isFocusSnapshot,
+  isFocusWrite,
+  type FocusPayload,
+  type FocusReceipt,
+  type FocusSnapshot,
+  type FocusWrite,
+} from "./research-focus.js";
+
 export const researchOperations = [
   "agentPreference.list",
   "agentPreference.replace",
@@ -147,6 +157,9 @@ export const researchOperations = [
   "stage.history",
   "stage.transition",
   "stage.receipt",
+  "focus.read",
+  "focus.select",
+  "focus.receipt",
   "project.confirmSetup",
   "project.rejectSetup",
   "conversation.start",
@@ -734,6 +747,7 @@ export type ResearchEvent =
         | "manuscript"
         | "privateNote"
         | "researchStage"
+        | "researchFocus"
         | "profileReview"
         | "conversation"
         | "timeline"
@@ -811,6 +825,9 @@ export interface ResearchInputs {
     readonly operationId: string;
     readonly intent: PrivateNoteIntent;
   };
+  "focus.read": ProjectResearchScope & { readonly revision: number | null };
+  "focus.select": ProjectResearchScope & FocusPayload;
+  "focus.receipt": ResearchInputs["focus.select"] & { readonly operationId: string };
   "stage.read": ProjectResearchScope & { readonly stageId: ResearchStageId };
   "stage.history": ResearchInputs["stage.read"] & { readonly revision: number };
   "stage.transition": ProjectResearchScope & StageTransitionPayload;
@@ -935,6 +952,9 @@ export interface ResearchOutputs {
   "privateNote.create": PrivateNoteWriteResult;
   "privateNote.save": PrivateNoteWriteResult;
   "privateNote.receipt": PrivateNoteReceipt;
+  "focus.read": FocusSnapshot;
+  "focus.select": FocusWrite;
+  "focus.receipt": FocusReceipt;
   "stage.read": StageSnapshot;
   "stage.history": StageDecision;
   "stage.transition": StageTransitionResult;
@@ -1051,6 +1071,12 @@ export interface ResearchPort {
   readPrivateNoteReceipt(
     input: ResearchInputs["privateNote.receipt"],
   ): PortCall<PrivateNoteReceipt>;
+  readResearchFocus(input: ResearchInputs["focus.read"]): PortCall<FocusSnapshot>;
+  selectResearchFocus(
+    operationId: string,
+    input: ResearchInputs["focus.select"],
+  ): PortCall<FocusWrite>;
+  readFocusReceipt(input: ResearchInputs["focus.receipt"]): PortCall<FocusReceipt>;
   readResearchStage(input: ResearchInputs["stage.read"]): PortCall<StageSnapshot>;
   readStageDecision(input: ResearchInputs["stage.history"]): PortCall<StageDecision>;
   transitionResearchStage(
@@ -1237,6 +1263,7 @@ export function isResearchMutation(value: string): value is WindowResearchComman
     "privateNote.create",
     "privateNote.save",
     "stage.transition",
+    "focus.select",
     "project.confirmSetup",
     "project.rejectSetup",
     "conversation.start",
@@ -1454,6 +1481,9 @@ export function projectResearchScope(request: Request): ProjectResearchScope | u
     case "stage.history":
     case "stage.transition":
     case "stage.receipt":
+    case "focus.read":
+    case "focus.select":
+    case "focus.receipt":
     case "profile.read":
     case "profile.readPart":
     case "profile.stagePart":
@@ -1864,6 +1894,27 @@ export function researchInput(operation: ResearchOperation, value: unknown): boo
         opaque(value.subscriptionId) &&
         isResearchStage(value.stageId) &&
         (operation === "stage.read" || integer(value.revision))
+      );
+    case "focus.read":
+      return (
+        exact(value, ["projectId", "subscriptionId", "revision"]) &&
+        isResearchId(value.projectId) &&
+        opaque(value.subscriptionId) &&
+        nullable(value.revision, integer)
+      );
+    case "focus.select":
+    case "focus.receipt":
+      return (
+        exact(
+          value,
+          operation === "focus.select"
+            ? ["projectId", "subscriptionId", "intent"]
+            : ["projectId", "subscriptionId", "intent", "operationId"],
+        ) &&
+        isResearchId(value.projectId) &&
+        opaque(value.subscriptionId) &&
+        isFocusIntent(value.intent) &&
+        (operation === "focus.select" || opaque(value.operationId))
       );
     case "stage.transition":
       return (
@@ -2641,6 +2692,18 @@ export function researchOutput(operation: ResearchOperation, value: unknown): bo
       opaque(value.operationId) &&
       nullable(value.receipt, isPrivateNoteWrite)
     );
+  if (operation === "focus.read") return isFocusSnapshot(value);
+  if (operation === "focus.select") return isFocusWrite(value);
+  if (operation === "focus.receipt")
+    return (
+      exact(value, ["projectId", "operationId", "receipt"]) &&
+      isResearchId(value.projectId) &&
+      opaque(value.operationId) &&
+      (value.receipt === null ||
+        (isFocusWrite(value.receipt) &&
+          value.receipt.focus.projectId === value.projectId &&
+          value.receipt.focus.operationId === value.operationId))
+    );
   if (operation === "stage.read") return isStageSnapshot(value);
   if (operation === "stage.history") return isStageDecision(value);
   if (operation === "stage.transition") return isStageTransitionResult(value);
@@ -3292,6 +3355,7 @@ export function isResearchEvent(value: unknown): value is ResearchEvent {
       "manuscript",
       "privateNote",
       "researchStage",
+      "researchFocus",
       "profileReview",
       "conversation",
       "timeline",
@@ -3478,6 +3542,34 @@ export function researchResultMatches(
         (isPrivateNoteIntent(input.intent) &&
           privateNoteWriteMatches(output.receipt, input.projectId, input.intent)))
     );
+  if (operation === "focus.read")
+    return (
+      output.projectId === input.projectId &&
+      (input.revision === null || (obj(output.focus) && output.focus.revision === input.revision))
+    );
+  if (operation === "focus.select" || operation === "focus.receipt") {
+    if (operation === "focus.receipt") {
+      if (output.projectId !== input.projectId || output.operationId !== input.operationId)
+        return false;
+      if (output.receipt === null) return true;
+    }
+    const write = operation === "focus.select" ? output : output.receipt;
+    if (!isFocusWrite(write)) return false;
+    const {
+      projectId,
+      operationId: id,
+      expectedRevision,
+      action,
+      inputs,
+      suggestion,
+    } = write.focus;
+    return (
+      projectId === input.projectId &&
+      id === (operation === "focus.select" ? operationId : input.operationId) &&
+      canonicalJson({ expectedRevision, action, inputs, suggestion }) ===
+        canonicalJson(input.intent)
+    );
+  }
   if (operation === "stage.read" || operation === "stage.history")
     return (
       output.projectId === input.projectId &&
