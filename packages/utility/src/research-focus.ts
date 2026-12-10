@@ -2,6 +2,13 @@ import {
   canonicalJson,
   failure,
   isFocusIntent,
+  continuedFocusId,
+  isLocalFocusSuggestion,
+  localFocusSuggestions,
+  localFocusWording,
+  researchStages,
+  stageAction,
+  recordedFocusWorkFields,
   profileFieldTypes,
   researchFocusActions,
   sameFocusStage,
@@ -24,7 +31,8 @@ import {
 import { sql, type Kysely } from "kysely";
 import { bytes, identifier, newId, type ResearchSchema } from "./research.js";
 import { digest } from "./research-text.js";
-import { latestDecision } from "./research-stage.js";
+import { latestDecision, latestEntry } from "./research-stage.js";
+import { latestReview } from "./profile-reviews.js";
 import {
   confirmedThesis,
   currentRevision,
@@ -59,25 +67,13 @@ type Database = Kysely<ResearchSchema>;
 const focusFields = {
   capture_context: ["interests", "questions", "restrictions", "topic", "working_point"],
   clarify_question: ["interests", "objectives", "questions", "restrictions", "topic"],
-  review_existing_work: [
-    "bibliography",
-    "corpus",
-    "data",
-    "decisions",
-    "methods",
-    "passages",
-    "questions",
-    "restrictions",
-    "working_point",
-  ],
+  review_existing_work: [...recordedFocusWorkFields, "restrictions"],
   take_notes: [],
   write_manuscript: [],
 } as const satisfies Record<ResearchFocusAction, readonly ProfileField[]>;
 
 function availableActions(fields: ProfileFields): readonly ResearchFocusAction[] {
-  const hasRecordedWork = focusFields.review_existing_work.some(
-    (field) => field !== "restrictions" && fields[field]?.state === "known",
-  );
+  const hasRecordedWork = recordedFocusWorkFields.some((field) => fields[field]?.state === "known");
   return researchFocusActions.filter(
     (action) => action !== "review_existing_work" || hasRecordedWork,
   );
@@ -108,6 +104,19 @@ async function activeStage(
   return decision && decision.kind !== "complete"
     ? { stageId, decisionId: identifier(decision.id), revision: decision.revision }
     : null;
+}
+
+async function suggestionStage(db: Database, project: Uint8Array): Promise<FocusStageInput | null> {
+  const entry = await latestEntry(db, project);
+  const eligible = researchStages.filter(
+    (stageId) => stageAction(stageId, "in-progress", "not-started") !== "workflow_unavailable",
+  );
+  const active = await Promise.all(eligible.map((stage) => activeStage(db, project, stage)));
+  return (
+    active.find((stage) => stage?.stageId === entry?.stage) ??
+    active.find((stage) => stage !== null) ??
+    null
+  );
 }
 
 function record(row: FocusRow): ResearchFocus {
@@ -162,13 +171,55 @@ export async function selectFocus(
   if (revision >= Number.MAX_SAFE_INTEGER) return failure("limit_reached");
   const { inputs, suggestion, action } = intent;
   const profile = await currentRevision(db, project);
+  const fields = profile ? storedProfile(profile.content).fields : {};
+  const actions = availableActions(fields);
+  const scopedSuggestion =
+    suggestion &&
+    (isLocalFocusSuggestion(suggestion.actionId) || suggestion.actionId === continuedFocusId);
   if (
     inputs.profileRevisionId !== (profile ? identifier(profile.id) : null) ||
-    !availableActions(profile ? storedProfile(profile.content).fields : {}).includes(action) ||
-    (inputs.stage &&
-      !sameFocusStage(inputs.stage, await activeStage(db, project, inputs.stage.stageId)))
+    !actions.includes(action)
   )
     return failure("input_changed");
+  if (scopedSuggestion) {
+    if (
+      !sameFocusStage(inputs.stage, await suggestionStage(db, project)) ||
+      suggestion.wording !== localFocusWording(suggestion.locale, suggestion.actionId, action)
+    )
+      return failure("input_changed");
+    if (suggestion.actionId === continuedFocusId) {
+      const current = await readFocus(db, { projectId, revision: null });
+      const focus = current.ok ? current.value.focus : null;
+      if (
+        !current.ok ||
+        !focus ||
+        focus.action !== action ||
+        (focus.suggestion && focus.suggestion.actionId !== continuedFocusId) ||
+        current.value.changedFields.length ||
+        current.value.stageChanged
+      )
+        return failure("input_changed");
+    } else {
+      const review =
+        suggestion.actionId === "review_profile" && profile
+          ? await latestReview(db, project)
+          : undefined;
+      const canReviewProfile =
+        !!profile &&
+        (!review || identifier(review.profile_revision_id) !== inputs.profileRevisionId);
+      if (
+        !localFocusSuggestions(fields, actions, canReviewProfile).some(
+          (entry) => entry.id === suggestion.actionId && entry.action === action,
+        )
+      )
+        return failure("input_changed");
+    }
+  } else if (
+    inputs.stage &&
+    !sameFocusStage(inputs.stage, await activeStage(db, project, inputs.stage.stageId))
+  ) {
+    return failure("input_changed");
+  }
   const id = newId();
   await db
     .insertInto("research_focus_revisions")
@@ -195,7 +246,7 @@ export async function selectFocus(
 
 export async function readFocus(
   db: Database,
-  { projectId, revision }: ResearchInputs["focus.read"],
+  { projectId, revision }: Pick<ResearchInputs["focus.read"], "projectId" | "revision">,
 ): Promise<Outcome<FocusSnapshot>> {
   const thesis = await confirmedThesis(db, projectId);
   if (!thesis.ok) return thesis;

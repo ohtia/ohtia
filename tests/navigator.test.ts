@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   catalogs,
   failure,
+  localFocusSuggestions,
   message,
   researchFocusActions,
   projectWorkflows,
@@ -932,6 +933,7 @@ it("shows accepted suggestion wording and preserves an unavailable draft when a 
   };
   const actions = {
     chooseFocus: vi.fn(),
+    chooseSuggestion: vi.fn(),
     confirmFocus: vi.fn(),
     refreshFocus: vi.fn(),
     reconcileFocus: vi.fn(),
@@ -1141,4 +1143,310 @@ it("confirms a recovered save without projecting its focus while the linked stag
     snapshot: { focus, stageChanged: true },
   });
   expect(port.selectResearchFocus).toHaveBeenCalledOnce();
+});
+
+it("grounds weekly actions in saved context and keeps unavailable inputs distinct", async () => {
+  const available = researchFocusActions;
+  const interested: ProfileFields = {
+    interests: { state: "known", items: [{ state: "known", value: "Migration", origin }] },
+    questions: { state: "inapplicable" },
+    restrictions: { state: "known", items: [{ state: "known", value: "Local archive", origin }] },
+  };
+  expect(localFocusSuggestions(interested, available, true).map(({ id }) => id)).toEqual([
+    "clarify_deadline",
+  ]);
+  const blocked: ProfileFields = {
+    interests: { state: "inapplicable" },
+    questions: { state: "inapplicable" },
+    restrictions: { state: "unknown" },
+    deadline: { state: "inapplicable" },
+  };
+  expect(localFocusSuggestions(blocked, available, true).map(({ id }) => id)).toEqual([
+    "report_constraint",
+  ]);
+  expect(
+    localFocusSuggestions({ ...blocked, restrictions: { state: "inapplicable" } }, available, true),
+  ).toEqual([]);
+  const port = stagePort("onboarding");
+  const controller = new NavigatorController(port);
+  controller.attach(lease("project-a"), thesis);
+  controller.setSubscription("scope");
+  await settle();
+  const snapshot = controller.snapshot();
+  const draw = (
+    profile: NavigatorViewProps["profile"],
+    revisionId: string | null,
+    focus: FocusSnapshot["focus"] = null,
+    availableActions: FocusSnapshot["availableActions"] = researchFocusActions,
+  ) =>
+    render(
+      h(
+        NavigatorView,
+        props({
+          focusActions: controller,
+          stages: {
+            ...snapshot,
+            focus: {
+              ...snapshot.focus!,
+              snapshot: {
+                ...snapshot.focus!.snapshot!,
+                currentProfileRevisionId: revisionId,
+                focus,
+                availableActions,
+              },
+            },
+          },
+          profile,
+        }),
+      ),
+    );
+  const retry = vi.fn();
+  const weekly = () => container.querySelector(".navigator-weekly")!;
+  const titles = () =>
+    [...weekly().querySelectorAll(".research-weekly-what")].map((item) => item.textContent);
+  await draw({ saved: null, readFailed: false, retry }, null);
+  expect(titles()).toEqual([text("navigator.weekly.capture_interests.what")]);
+  expect(weekly().textContent).toContain(text("navigator.weekly.noWork"));
+  const fields: ProfileFields = {
+    deadline: { state: "unknown" },
+    questions: {
+      state: "known",
+      items: [{ state: "known", value: "What changed? لماذا؟", origin }],
+    },
+  };
+  const saved = { revisionId: "profile-a", fields };
+  await draw({ saved, readFailed: false, retry, reviewAvailable: true }, saved.revisionId);
+  expect(titles()).toEqual([
+    text("navigator.weekly.review_profile.what"),
+    text("navigator.weekly.clarify_deadline.what"),
+    text("navigator.weekly.report_constraint.what"),
+  ]);
+  expect(weekly().querySelectorAll("[data-session]")).toHaveLength(1);
+  expect(weekly().querySelector("[data-session]")?.textContent).toContain(
+    text("navigator.weekly.review_profile.why"),
+  );
+  expect(weekly().textContent).not.toContain(text("navigator.weekly.report_question.what"));
+  const statusElement = weekly().querySelector('[role="status"]');
+  weekly().querySelector<HTMLButtonElement>("button")?.focus();
+  const outside = container.querySelector<HTMLButtonElement>(".navigator-schedule button")!;
+  outside.focus();
+  outside.blur();
+  await draw({ saved, readFailed: false, retry, reviewLoading: true }, saved.revisionId);
+  expect(weekly().textContent).toContain(text("navigator.weekly.reviewLoading"));
+  expect(weekly().textContent).not.toContain(text("navigator.weekly.reviewUnavailable"));
+  expect(document.activeElement).toBe(document.body);
+  await draw({ saved, readFailed: false, retry, reviewAvailable: true }, saved.revisionId);
+  const action = weekly().querySelector<HTMLButtonElement>("button")!;
+  action.focus();
+  await draw(
+    { saved, readFailed: false, retry, reviewAvailable: true, reviewed: true },
+    saved.revisionId,
+  );
+  expect(titles()).not.toContain(text("navigator.weekly.review_profile.what"));
+  expect(weekly().textContent).toContain(text("navigator.weekly.covered"));
+  expect(document.activeElement).toBe(weekly().querySelector("h3"));
+  await draw({ saved, readFailed: false, retry }, saved.revisionId, {
+    projectId: "project-a",
+    actor: "researcher",
+    action: "take_notes",
+    focusId: "focus-a",
+    expectedRevision: 0,
+    revision: 1,
+    operationId: "manual-focus",
+    observedAt: "2026-11-12T15:00:00.000Z",
+    inputs: { profileRevisionId: saved.revisionId, stage: null },
+    suggestion: null,
+  });
+  expect(titles()[0]).toBe(text("navigator.focus.action.take_notes"));
+  await draw({ saved, readFailed: false, retry }, saved.revisionId, null, []);
+  expect(titles()).toHaveLength(0);
+  expect(weekly().textContent).toContain(text("navigator.weekly.noCapability"));
+  await draw({ saved, readFailed: false, retry }, "other-profile");
+  expect(titles()).toHaveLength(0);
+  await act(async () => weekly().querySelector("button")?.click());
+  expect(retry).toHaveBeenCalledOnce();
+
+  await draw(
+    {
+      saved: { ...saved, fields: { ...fields, deadline: { state: "inapplicable" } } },
+      reviewAvailable: true,
+      readFailed: false,
+      retry,
+    },
+    saved.revisionId,
+  );
+  expect(titles()).toHaveLength(2);
+  expect(weekly().textContent).not.toContain(text("navigator.weekly.clarify_deadline.what"));
+  await draw({ saved, readFailed: true, retry }, saved.revisionId);
+  expect(weekly().querySelector("h3")?.textContent).toBe(text("navigator.weekly.title"));
+  expect(weekly().querySelector('[role="status"]')).toBe(statusElement);
+  expect(statusElement?.textContent).toBe(text("profile.readFailed"));
+  expect(titles()).toHaveLength(0);
+  expect(port.selectResearchFocus).not.toHaveBeenCalled();
+  expect(port.transitionResearchStage).not.toHaveBeenCalled();
+});
+
+it("confirms only a current weekly preview and keeps the wording of its matching receipt", async () => {
+  const port = stagePort(null);
+  const focusResult = (currentProfileRevisionId: string, focus: FocusSnapshot["focus"] = null) =>
+    call(
+      ok<FocusSnapshot>({
+        projectId: "project-a",
+        currentProfileRevisionId,
+        focus,
+        changedFields: [],
+        stageChanged: false,
+        availableActions: researchFocusActions,
+      }),
+    );
+  port.readResearchFocus.mockReturnValue(focusResult("profile-a"));
+  const controller = new NavigatorController(port, () => "suggestion-confirmed");
+  controller.attach(lease("project-a"), thesis);
+  controller.setSubscription("scope");
+  await settle();
+  const fields = { deadline: { state: "unknown" } } as const;
+  const draw = (revisionId: string, locale: NavigatorViewProps["locale"] = "en-US") =>
+    render(
+      h(
+        NavigatorView,
+        props({
+          stages: controller.snapshot(),
+          focusActions: controller,
+          locale,
+          profile: { saved: { revisionId, fields }, readFailed: false, retry: vi.fn() },
+        }),
+      ),
+    );
+  const wording = text("navigator.weekly.clarify_deadline.what");
+  const choose = () => button(message("en-US", "navigator.weekly.choose", { action: wording }))!;
+  const confirm = () => button(text("navigator.focus.confirm"))!;
+  await draw("profile-a");
+  await act(async () => choose().click());
+  expect(port.selectResearchFocus).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(confirm());
+  port.readResearchFocus.mockReturnValue(focusResult("profile-b"));
+  controller.focusChanged("project-a", "profile", 2);
+  await settle();
+  await draw("profile-b");
+  expect(confirm().getAttribute("aria-disabled")).toBe("true");
+  expect(
+    confirm()
+      .getAttribute("aria-describedby")
+      ?.split(" ")
+      .map((id) => document.getElementById(id)?.textContent),
+  ).toContain(text("navigator.weekly.reselect"));
+  controller.confirmFocus(undefined);
+  expect(port.selectResearchFocus).not.toHaveBeenCalled();
+  await act(async () => choose().click());
+  await draw("profile-b");
+
+  const pending = deferred<Outcome<FocusWrite>>();
+  port.selectResearchFocus.mockReturnValueOnce({ result: pending.promise, cancel() {} });
+  await act(async () => confirm().click());
+  const [operationId, request] = port.selectResearchFocus.mock.calls[0]!;
+  expect(request.intent.suggestion).toEqual({
+    actionId: "clarify_deadline",
+    wording,
+    locale: "en-US",
+    inputs: { profileRevisionId: "profile-b", stage: null },
+  });
+  await draw("profile-b");
+  expect(container.querySelector(".navigator-focus-current")?.textContent).toBe(
+    text("navigator.focus.empty"),
+  );
+  const focus = {
+    ...request.intent,
+    operationId,
+    projectId: "project-a",
+    revision: 1,
+    focusId: "focus-a",
+    actor: "researcher",
+    observedAt: "2026-11-12T15:00:00.000Z",
+  } as const;
+  port.readResearchFocus.mockReturnValue(focusResult("profile-b", focus));
+  controller.focusChanged("project-a", "researchFocus", 1);
+  await settle();
+  await draw("profile-b");
+  expect(container.querySelector(".navigator-focus-current")?.textContent).toBe(
+    text("navigator.focus.empty"),
+  );
+  pending.resolve(ok({ resultId: focus.focusId, focus }));
+  await settle();
+  await draw("profile-b", "es-AR");
+  const current = container.querySelector(".navigator-focus-current");
+  expect(current?.textContent).toBe(wording);
+  expect(current?.getAttribute("lang")).toBe("en-US");
+  expect(container.querySelector("[data-session] .research-weekly-what")?.textContent).toBe(
+    message("es-AR", "navigator.weekly.clarify_deadline.what"),
+  );
+  expect(port.transitionResearchStage).not.toHaveBeenCalled();
+});
+
+it("keeps a newer linked stage warning when the matching weekly receipt arrives", async () => {
+  const port = stagePort("onboarding");
+  const pending = deferred<Outcome<FocusWrite>>();
+  port.selectResearchFocus.mockReturnValueOnce({ result: pending.promise, cancel() {} });
+  const controller = new NavigatorController(port, () => "weekly-stage-warning");
+  controller.attach(lease("project-a"), thesis);
+  controller.setSubscription("scope");
+  await settle();
+  const inputs = {
+    profileRevisionId: null,
+    stage: { stageId: "onboarding", revision: 1, decisionId: "decision-onboarding-1" },
+  } as const;
+  const intent = {
+    action: "capture_context",
+    expectedRevision: 0,
+    inputs,
+    suggestion: {
+      actionId: "capture_interests",
+      wording: "Record an interest",
+      locale: "en-US",
+      inputs,
+    },
+  } as const;
+  expect(controller.chooseSuggestion("project-a", intent)).toBe(true);
+  controller.confirmFocus("onboarding");
+  const focus = {
+    ...intent,
+    projectId: "project-a",
+    operationId: "weekly-stage-warning",
+    focusId: "focus-a",
+    revision: 1,
+    actor: "researcher",
+    observedAt: "2026-11-12T15:00:00.000Z",
+  } as const;
+  port.readResearchFocus.mockReturnValueOnce(
+    call(
+      ok({
+        projectId: "project-a",
+        currentProfileRevisionId: null,
+        focus,
+        changedFields: [],
+        stageChanged: false,
+        availableActions: researchFocusActions,
+      }),
+    ),
+  );
+  controller.focusChanged("project-a", "researchFocus", 1);
+  await settle();
+  expect(controller.snapshot().focus?.snapshot?.focus).toBeNull();
+  const entry = {
+    stageId: "onboarding",
+    decisionId: "decision-onboarding-2",
+    revision: 2,
+  } as const;
+  port.readResearchStage.mockImplementation(({ projectId, stageId }) =>
+    call(ok(snapshot(projectId, stageId, stageId === "onboarding" ? 2 : 0, entry))),
+  );
+  port.readResearchFocus.mockReturnValue(call(failure("storage_failed")));
+  controller.changed("project-a", 2);
+  await settle();
+  pending.resolve(ok({ resultId: focus.focusId, focus }));
+  await settle();
+  expect(controller.snapshot().focus).toMatchObject({
+    notice: "saved",
+    readFailed: true,
+    snapshot: { focus, stageChanged: true },
+  });
 });

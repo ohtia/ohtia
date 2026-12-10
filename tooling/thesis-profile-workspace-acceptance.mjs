@@ -326,6 +326,24 @@ try {
   );
   await expect(overview().locator(".navigator-stage")).toContainText(text("navigator.laterStage"));
   record("focus-review-after-profile-change-and-explicit-local-override-with-unavailable-workflow");
+  const weekly = () => overview().getByRole("region", { name: text("navigator.weekly.title") });
+  const deadlineProposal = text("navigator.weekly.clarify_deadline.what");
+  const chooseDeadline = () =>
+    button(weekly(), "navigator.weekly.choose", { action: deadlineProposal });
+  await expect(weekly().locator("[data-session]")).toContainText(
+    text("navigator.focus.action.write_manuscript"),
+  );
+  await chooseDeadline().press("Enter");
+  await expect(focus().locator(".navigator-focus-current")).toHaveText(
+    text("navigator.focus.action.write_manuscript"),
+  );
+  await expect(button(focus(), "navigator.focus.confirm")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(focus().getByRole("status")).toHaveText(text("navigator.focus.notice.saved"));
+  await expect(focus().locator(".navigator-focus-current")).toHaveText(deadlineProposal);
+  await expect(weekly().locator("[data-session]")).toContainText(deadlineProposal);
+  await expect(steps.first()).toContainText(text("navigator.state.notStarted"));
+  record("weekly-priority-preview-confirmation-and-matching-local-receipt");
 
   await openFromNavigator(page, "schedule", "schedule");
   await editSection(page, "schedule");
@@ -334,6 +352,8 @@ try {
   await expect(profile(page)).toContainText(text("profile.savedVersion", { number: 4 }));
   await showNavigator();
   await expect(deadlineText()).toContainText(text("navigator.deadline.inapplicable"));
+  await expect(chooseDeadline()).toHaveCount(0);
+  await expect(focus().locator(".navigator-focus-current")).toHaveText(deadlineProposal);
   await openFromNavigator(page, "schedule", "schedule");
   await editSection(page, "schedule");
   await state(page, "deadline", "known").check();
@@ -365,9 +385,7 @@ try {
       timeZone,
     );
     await expect(deadlineText()).toContainText(calendar);
-    await expect(focus().locator(".navigator-focus-current")).toHaveText(
-      text("navigator.focus.action.write_manuscript"),
-    );
+    await expect(focus().locator(".navigator-focus-current")).toHaveText(deadlineProposal);
     receipt.timeZones.push(timeZone);
   }
   record("navigator-deadline-states-stage-map-keyboard-project-switch-and-time-zones");

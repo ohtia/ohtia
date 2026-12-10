@@ -2,6 +2,7 @@ import { useLayoutEffect, useState } from "react";
 import {
   projectWorkflows,
   researchStages,
+  researchFocusActions,
   stageAction,
   type ResearchStageId,
 } from "../../packages/contracts/dist/index.js";
@@ -15,6 +16,19 @@ const stages: NavigatorState = {
   projectId,
   reading: false,
   readFailed: false,
+  focus: {
+    snapshot: {
+      projectId,
+      currentProfileRevisionId: "catalog-profile",
+      focus: null,
+      availableActions: researchFocusActions,
+      changedFields: [],
+      stageChanged: false,
+    },
+    reading: false,
+    readFailed: false,
+    saving: false,
+  },
   stages: new Map(
     researchStages.map((stageId: ResearchStageId) => {
       const started = stageId === "onboarding";
@@ -68,6 +82,16 @@ export function NavigatorSpecimen() {
   return (
     <main data-opened={opened}>
       <NavigatorView
+        focusActions={{
+          chooseFocus: () => {},
+          chooseSuggestion: (_project, intent) => {
+            open(intent.suggestion?.actionId ?? "none");
+            return false;
+          },
+          confirmFocus: () => {},
+          refreshFocus: () => Promise.resolve(),
+          reconcileFocus: () => {},
+        }}
         locale={locale}
         title="연구 제목이 길어도 문서 영역의 전체 너비를 사용합니다 · A long working title wraps across the full document width"
         subtitle="부제 · Optional subtitle"
@@ -77,6 +101,7 @@ export function NavigatorSpecimen() {
         retryStages={() => {}}
         profile={{
           saved: {
+            revisionId: "catalog-profile",
             fields: {
               deadline: { state: "known", value: "2027-06-30", origin },
               milestones: {
@@ -101,6 +126,7 @@ export function NavigatorSpecimen() {
               },
             },
           },
+          reviewAvailable: true,
           readFailed: false,
           retry: () => {},
         }}

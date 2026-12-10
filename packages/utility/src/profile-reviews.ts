@@ -51,7 +51,7 @@ function projectReviews(db: Kysely<ResearchSchema>, project: Uint8Array) {
   return db.selectFrom("thesis_profile_reviews").selectAll().where("project_id", "=", project);
 }
 
-function latestReview(db: Kysely<ResearchSchema>, project: Uint8Array) {
+export function latestReview(db: Kysely<ResearchSchema>, project: Uint8Array) {
   return projectReviews(db, project).orderBy("sequence", "desc").limit(1).executeTakeFirst();
 }
 
