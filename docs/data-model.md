@@ -1,11 +1,9 @@
 ---
 type: Specification
 title: "Data model"
-description: "Source entities, research-project relationships, and versioned project titles, thesis profiles, stage decisions, private notes and Markdown manuscripts in SQLite."
+description: "Source entities, research-project relationships, and versioned project titles, thesis profiles, profile reviews, stage decisions, private notes and Markdown manuscripts in SQLite."
 generated:
-  by: claude-code/claude-opus-5-5
-verified:
-  by: human:AdrianMastronardi
+  by: codex/gpt-6.2-sol
 sources:
   - id: biblatex
     resource: "https://www.ctan.org/tex-archive/macros/latex/contrib/biblatex/"
@@ -201,6 +199,14 @@ Every field may be explicitly `unknown` or `inapplicable`. A missing key represe
 Supported origins are a researcher statement, a description of supporting material, an exact same-project conversation message revision, and explicit adoption of a stored proposal. A description preserves what the researcher reported about the material. The utility resolves message links to saved researcher messages or complete agent replies and checks project ownership. A stored proposal has its own UUIDv7, project, completed producing attempt, base profile revision, field and proposed value. Adoption matches that project, attempt, field, value and base. A later edit to a list can preserve already adopted items with their original provenance. Adopting a value records a researcher action and the agent's contribution. It grants no institutional approval or broader evidence coverage.
 
 Each text fact, milestone title and material description is limited to 2 KiB UTF-8. Each list is limited to 16 items. The complete canonical revision body, including its provenance and schema version, is limited to 32 KiB UTF-8. A rejected request leaves confirmed history intact. The receipt contains the exact revision identity, predecessor, sequence and changed fields. See [the bounded application port](application-port.md#research-operations-and-text-parts) for the scoped reads, save and receipt.
+
+### Profile review
+
+Each immutable `thesis_profile_reviews` decision belongs to one setup-confirmed thesis and references the exact same-project `thesis_profile_revisions` row presented for review. The reference preserves the saved values, evidence origins, constraints and coverage, including distinct unanswered, unknown and inapplicable fields. The version 1 local synthesis covers the whole saved profile and groups its attributed values without inference. It identifies fields with different recorded origins for comparison. The synthesis version and interface locale are recorded so the presentation can be reconstructed from saved data. Quoted text retains its original wording and language. Unsaved edits have no review scope.
+
+Each decision has a UUIDv7, a project-local sequence and predecessor, the researcher as observed actor, an application-observed UTC timestamp, a decision of confirmed, rejected or unresolved, and up to eight distinct remaining questions or conditions of at most 256 UTF-8 bytes each. An unresolved decision names at least one question or condition. Confirmation records the researcher’s assessment of profile accuracy. Institutional and supervisor approvals are separate events ([PRIN-004–010](product-definition.md#product-principles) and [ADR-0035](adr/adr-0035-version-bound-research-review.md)).
+
+The explicit `profile.review` command checks the expected latest decision and current profile revision within the write transaction. It appends the decision and receipt atomically. `profile.reviewReceipt` reconciles the same operation identity and canonical intent after an uncertain response, even after a newer profile revision or decision. `profile.reviewRead` reads the latest decision or a named historical decision within the project. A later profile save preserves the decision at its original revision. The read compares attributed fields with the current revision for renewed review. A distinct revision still requires its own decision when the compared values match.
 
 ## Research stages and decisions
 

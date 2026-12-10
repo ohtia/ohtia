@@ -1157,6 +1157,23 @@ export const operationErrorCodes = Object.freeze({
   "profile.read": [...readErrors, "record_not_found", "project_in_setup"],
   "profile.readPart": [...readErrors, "record_not_found", "project_in_setup"],
   "profile.stagePart": readErrors,
+  "profile.reviewRead": [...readErrors, "record_not_found", "project_in_setup"],
+  "profile.reviewReceipt": [
+    ...readErrors,
+    "record_not_found",
+    "project_in_setup",
+    "operation_conflict",
+  ],
+  "profile.review": [
+    ...researchMutationErrors,
+    "record_not_found",
+    "project_in_setup",
+    "stale_revision",
+    "input_changed",
+    "limit_reached",
+    "uncertain",
+    "operation_conflict",
+  ],
   "profile.receipt": [...readErrors, "record_not_found", "project_in_setup", "operation_conflict"],
   "profile.save": [
     ...researchMutationErrors,

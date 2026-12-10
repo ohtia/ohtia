@@ -3094,6 +3094,124 @@ it("scopes thesis profile reads, parts, changes and receipt replay to the active
   ).toBe(newer.resultId);
 });
 
+it("records an exact human profile decision through the scoped port and deduplicates after a lost acknowledgement", async () => {
+  const h = await harness();
+  const { projectId, conversationId } = h;
+  const other = h.openWindow("review-second-window").port;
+  const outside = value(await other.createProject("review-outside-project").result).resultId;
+  const events: Outcome<ResearchEvent>[] = [];
+  const stream = h.port.subscribeResearch({ projectId, conversationId }, (event) =>
+    events.push(event),
+  );
+  const second = other.subscribeResearch({ projectId, conversationId }, () => {});
+  const a = { projectId, ...value(await stream.ready) };
+  const b = { projectId, ...value(await second.ready) };
+  expect(value(await other.readProfileReview({ ...b, reviewId: null }).result)).toEqual({
+    projectId,
+    currentProfileRevisionId: null,
+    review: null,
+    changedFields: [],
+  });
+  const profile = value(
+    await h.port.saveThesisProfile("review-first-profile", {
+      ...a,
+      expectedRevision: 0,
+      patch: encodeProfileContent({ schemaVersion: 2, fields: { topic: { state: "unknown" } } }),
+    }).result,
+  );
+  const input = {
+    ...a,
+    intent: {
+      profileRevisionId: profile.resultId,
+      expectedReviewId: null,
+      locale: "ca-AD",
+      decision: "confirmed",
+      remainingConditions: ["Pregunta oberta"],
+    },
+  } as const;
+
+  expect(
+    await h.port.recordProfileReview("review-outside", { ...input, projectId: outside }).result,
+  ).toEqual(failure("unauthorized"));
+  expect(await other.recordProfileReview("review-old-subscription", input).result).toEqual(
+    failure("uncertain"),
+  );
+  expect(
+    value(
+      await other.readProfileReviewReceipt({
+        ...b,
+        intent: input.intent,
+        operationId: "review-old-subscription",
+      }).result,
+    ).receipt,
+  ).toBeNull();
+  expect(
+    await h.port.recordProfileReview("review-invalid", {
+      ...input,
+      intent: { ...input.intent, decision: "unresolved", remainingConditions: [] },
+    }).result,
+  ).toEqual(failure("invalid_message"));
+
+  h.dropAcknowledgement("review-lost");
+  const pending = h.port.recordProfileReview("review-lost", input);
+  await h.service.drain();
+  pending.cancel();
+  expect(await pending.result).toEqual(failure("uncertain"));
+  const receiptInput = { ...b, intent: input.intent, operationId: "review-lost" };
+  const receipt = value(await other.readProfileReviewReceipt(receiptInput).result).receipt!;
+  expect(receipt.profileReview).toMatchObject({
+    ...input.intent,
+    reviewId: receipt.resultId,
+    profileRevision: 1,
+    sequence: 1,
+    projectId,
+    actor: "researcher",
+    operationId: "review-lost",
+  });
+  await vi.waitFor(() =>
+    expect(events).toContainEqual({
+      ok: true,
+      value: { kind: "changed", record: "profileReview", id: projectId, revision: 1 },
+    }),
+  );
+  expect(
+    await other.recordProfileReview("concurrent-review", { ...b, intent: input.intent }).result,
+  ).toEqual(failure("input_changed"));
+
+  const newProfile = value(
+    await other.saveThesisProfile("review-new-profile", {
+      ...b,
+      expectedRevision: 1,
+      patch: encodeProfileContent({
+        schemaVersion: 2,
+        fields: { topic: { state: "inapplicable" } },
+      }),
+    }).result,
+  );
+  expect(
+    await other.recordProfileReview("review-request-stale", {
+      ...b,
+      intent: { ...input.intent, expectedReviewId: receipt.resultId, decision: "rejected" },
+    }).result,
+  ).toMatchObject({
+    ok: false,
+    error: { code: "stale_revision", parameters: { currentRevision: 2 } },
+  });
+  expect(value(await h.port.recordProfileReview("review-lost", input).result)).toEqual(receipt);
+  expect(
+    await other.readProfileReviewReceipt({
+      ...receiptInput,
+      intent: { ...input.intent, locale: "en-US" },
+    }).result,
+  ).toEqual(failure("operation_conflict"));
+  expect(value(await other.readProfileReview({ ...b, reviewId: null }).result)).toEqual({
+    projectId,
+    currentProfileRevisionId: newProfile.resultId,
+    review: receipt.profileReview,
+    changedFields: ["topic"],
+  });
+});
+
 it("saves a bounded manuscript through scoped preload and reconciles its lost acknowledgement", async () => {
   const h = await harness();
   const other = h.openWindow("manuscript-second-window").port;

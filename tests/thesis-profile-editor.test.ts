@@ -52,6 +52,15 @@ function fixture() {
   const current = vi.fn(() => true);
   const lease = { projectId, isCurrent: current };
   const port = {
+    readProfileReview: vi.fn((_input: ResearchInputs["profile.reviewRead"]) =>
+      call<ResearchOutputs["profile.reviewRead"]>(failure("storage_failed")),
+    ),
+    recordProfileReview: vi.fn((_id: string, _input: ResearchInputs["profile.review"]) =>
+      call<ResearchOutputs["profile.review"]>(failure("storage_failed")),
+    ),
+    readProfileReviewReceipt: vi.fn((_input: ResearchInputs["profile.reviewReceipt"]) =>
+      call<ResearchOutputs["profile.reviewReceipt"]>(failure("storage_failed")),
+    ),
     readThesisProfile: vi.fn(() => call<ProfileReadResult>(ok({ projectId, profile: null }))),
     readThesisProfilePart: vi.fn(() =>
       call<ResearchOutputs["profile.readPart"]>(failure("storage_failed")),

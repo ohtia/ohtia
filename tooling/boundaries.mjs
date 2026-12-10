@@ -138,6 +138,7 @@ export function inspectWorkspace(root) {
             "migrations/0042_openrouter_requests.mjs",
             "migrations/0043_project_subtitle.mjs",
             "migrations/0044_private_notes.mjs",
+            "migrations/0045_profile_reviews.mjs",
             "migrations/0015_project_setup.mjs",
             "migrations/0009_usage_limit_pauses.mjs",
             "migrations/0005_presentation_receipts.mjs",

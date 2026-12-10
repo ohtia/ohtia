@@ -56,6 +56,18 @@ export function ThesisProfileSpecimen() {
   const [controller] = useState(
     () =>
       new ThesisProfileController({
+        readProfileReview: () =>
+          result({
+            ok: true,
+            value: {
+              projectId: lease.projectId,
+              currentProfileRevisionId: "catalog-version",
+              review: null,
+              changedFields: [],
+            },
+          }),
+        recordProfileReview: () => result(failure("storage_failed")),
+        readProfileReviewReceipt: () => result(failure("storage_failed")),
         readThesisProfile: () =>
           result({
             ok: true,

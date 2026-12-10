@@ -27,6 +27,11 @@ import {
 } from "./plan-change-reads.js";
 import { handoffBoundary, returnableMessages, type HandoffRow } from "./handoffs.js";
 import { planInvalidReason } from "./plan-proposals.js";
+import {
+  profileReviewSequence,
+  readProfileReview,
+  readProfileReviewReceipt,
+} from "./profile-reviews.js";
 import { consultationRetryFits } from "./work-limits.js";
 import { sql, type Kysely } from "kysely";
 import {
@@ -753,6 +758,10 @@ export async function readResearch(
       return readStageHistory(db, request.payload);
     case "stage.receipt":
       return readStageReceipt(db, request.payload);
+    case "profile.reviewRead":
+      return readProfileReview(db, request.payload);
+    case "profile.reviewReceipt":
+      return readProfileReviewReceipt(db, request.payload);
     case "profile.read":
       return readProfile(db, request.payload);
     case "profile.readPart":
@@ -1075,6 +1084,14 @@ export async function researchRevisions(
     const revision = await currentProfileNumber(db, projectId);
     if (revision !== undefined)
       result.push({ kind: "changed", record: "profile", id: scope.projectId, revision });
+    const reviews = await profileReviewSequence(db, projectId);
+    if (reviews > 0)
+      result.push({
+        kind: "changed",
+        record: "profileReview",
+        id: scope.projectId,
+        revision: reviews,
+      });
     const order = await stageProjectOrder(db, bytes(scope.projectId));
     if (order > 0)
       result.push({

@@ -1608,6 +1608,38 @@ it("carries persisted research through the sandbox entry and revokes scoped stre
       projectId,
       receipt: savedProfile,
     });
+    const reviewOperationId = "entry-profile-review";
+    const reviewInput = {
+      ...profileScope,
+      intent: {
+        profileRevisionId: savedProfile.resultId,
+        expectedReviewId: null,
+        locale: "en-US",
+        decision: "confirmed",
+        remainingConditions: ["Check the requirements."],
+      },
+    } as const;
+    const review = await expectValue(port.recordProfileReview(reviewOperationId, reviewInput));
+    expect(review.profileReview).toMatchObject({
+      projectId,
+      reviewId: review.resultId,
+      profileRevisionId: savedProfile.resultId,
+      decision: "confirmed",
+      remainingConditions: ["Check the requirements."],
+      actor: "researcher",
+    });
+    expect(
+      await expectValue(port.readProfileReview({ ...profileScope, reviewId: null })),
+    ).toMatchObject({
+      projectId,
+      currentProfileRevisionId: savedProfile.resultId,
+      review: review.profileReview,
+    });
+    expect(
+      await expectValue(
+        port.readProfileReviewReceipt({ ...reviewInput, operationId: reviewOperationId }),
+      ),
+    ).toMatchObject({ projectId, receipt: review });
     const manuscript = await expectValue(
       port.createManuscript("entry-create-draft", { ...profileScope, title: "Manuscript label" }),
     );

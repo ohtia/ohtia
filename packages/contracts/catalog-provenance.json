@@ -439,6 +439,15 @@
       },
       "effective_model_evidence": "The implementing Claude Code session's system context states the exact model ID claude-opus-5-5.",
       "human_linguistic_review": null
+    },
+    {
+      "scope": "profile.review.* messages for STORY-004-005 in every supported locale",
+      "producer": {
+        "agent": "codex",
+        "effective_model": "gpt-6.2-sol"
+      },
+      "effective_model_evidence": "The implementation turn's runtime record identifies gpt-6.2-sol.",
+      "human_linguistic_review": null
     }
   ]
 }

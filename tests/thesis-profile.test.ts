@@ -11,12 +11,16 @@ import {
   policyId,
   type Outcome,
   type ProfileFields,
+  type ProfileReviewIntent,
   type Request,
   type ResearchPayloads,
 } from "@ohtia/contracts";
 import { bytes, identifier, newId } from "../packages/utility/src/research.js";
 import { objects as profileObjects } from "../packages/utility/src/migrations/0039_thesis_profile.mjs";
-import { preThesisProfileSql } from "../tooling/storage-legacy-consultation-fixture.mjs";
+import {
+  preProfileReviewsSql,
+  preThesisProfileSql,
+} from "../tooling/storage-legacy-consultation-fixture.mjs";
 import { proposeSetup, setupConnections } from "./fixtures/project-setup.js";
 import { storageFixture } from "./fixtures/storage.js";
 
@@ -80,6 +84,121 @@ async function confirmed(f: ReturnType<typeof storageFixture>, name: string) {
 }
 
 describe("thesis profile storage", () => {
+  it("upgrades the previous profile, rolls back failed review receipts and keeps exact decisions after reopening", async () => {
+    const f = storageFixture();
+    await f.store.open();
+    const projectId = await confirmed(f, "review");
+    const initial = value(
+      await f.store.executeResearchCommand(
+        save(projectId, "review-profile", 0, {
+          institutional_requirements: {
+            state: "known",
+            items: [
+              known("Length negotiated individually"),
+              {
+                ...known("Minimum 80 pages"),
+                origin: {
+                  kind: "described_material",
+                  description: "Reglamento de tesis, artículo 4",
+                },
+              },
+            ],
+          },
+          deadline: { state: "unknown" },
+        }),
+      ),
+    );
+    await f.store.close();
+    const prior = f.raw();
+    prior.exec(preProfileReviewsSql);
+    expect(prior.pragma("user_version", { simple: true })).toBe(44);
+    prior.close();
+
+    await f.store.open();
+    const intent: ProfileReviewIntent = {
+      profileRevisionId: initial.resultId,
+      expectedReviewId: null,
+      locale: "es-AR",
+      decision: "unresolved",
+      remainingConditions: ["¿Qué requisito de extensión se aplica?"],
+    };
+    const command = {
+      command: "profile.review",
+      operationId: "review-initial",
+      payload: { projectId, intent },
+    } as const;
+    const raw = f.raw();
+    try {
+      expect(raw.pragma("user_version", { simple: true })).toBe(45);
+      raw.exec(`CREATE TRIGGER fail_review_receipt BEFORE INSERT ON command_receipts
+        WHEN NEW.command='profile.review' BEGIN SELECT RAISE(ABORT,'Synthetic receipt failure'); END`);
+      expect(await f.store.executeResearchCommand(command)).toEqual(failure("storage_failed"));
+      expect(raw.prepare("SELECT count(*) FROM thesis_profile_reviews").pluck().get()).toBe(0);
+      raw.exec("DROP TRIGGER fail_review_receipt");
+    } finally {
+      raw.close();
+    }
+    const original = value(await f.store.executeResearchCommand(command));
+    expect(original.profileReview).toMatchObject({
+      ...intent,
+      actor: "researcher",
+      scope: "whole-profile",
+      synthesisVersion: 1,
+      projectId,
+      profileRevision: 1,
+      sequence: 1,
+    });
+    const newer = value(
+      await f.store.executeResearchCommand(
+        save(projectId, "correct-requirement", 1, {
+          institutional_requirements: { state: "known", items: [known("Minimum 60 pages")] },
+        }),
+      ),
+    );
+    const updated = value(
+      await f.store.executeResearchCommand({
+        ...command,
+        operationId: "confirm-after-correction",
+        payload: {
+          projectId,
+          intent: {
+            ...intent,
+            profileRevisionId: newer.resultId,
+            expectedReviewId: original.resultId,
+            decision: "confirmed",
+          },
+        },
+      }),
+    );
+    await f.store.close();
+    await f.store.open();
+
+    expect(value(await f.store.executeResearchCommand(command))).toEqual(original);
+    const historical = {
+      ...read(projectId),
+      operation: "profile.reviewRead",
+      payload: { projectId, subscriptionId: "subscription", reviewId: original.resultId },
+    } as const;
+    expect(value(await f.store.readResearch(historical))).toEqual({
+      projectId,
+      currentProfileRevisionId: newer.resultId,
+      review: original.profileReview,
+      changedFields: ["institutional_requirements"],
+    });
+    expect(
+      value(
+        await f.store.readResearch({
+          ...historical,
+          payload: { ...historical.payload, reviewId: null },
+        }),
+      ),
+    ).toMatchObject({ review: updated.profileReview, changedFields: [] });
+    const exact = value(await f.store.readResearch(read(projectId, initial.resultId)));
+    expect(exact).toMatchObject({
+      profile: { content: expect.stringContaining("Reglamento de tesis, artículo 4") },
+    });
+  });
+
   it("upgrades confirmed thesis data and reopens exact profile revisions and receipts in a fresh process", async () => {
     const f = storageFixture();
     await f.store.open();

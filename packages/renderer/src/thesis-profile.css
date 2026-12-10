@@ -258,3 +258,17 @@
     border-color: CanvasText;
   }
 }
+
+.profile-review {
+  overflow-wrap: anywhere;
+}
+
+.profile-review summary {
+  cursor: pointer;
+  margin-block: var(--space-2);
+}
+
+.profile-review-synthesis {
+  display: grid;
+  gap: var(--space-3);
+}

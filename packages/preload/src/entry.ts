@@ -568,6 +568,9 @@ const bridge: DesktopBridge = {
     transitionResearchStage: (id, input) =>
       connection.client.port.transitionResearchStage(id, input),
     readStageReceipt: (input) => connection.client.port.readStageReceipt(input),
+    readProfileReview: (input) => connection.client.port.readProfileReview(input),
+    recordProfileReview: (id, input) => connection.client.port.recordProfileReview(id, input),
+    readProfileReviewReceipt: (input) => connection.client.port.readProfileReviewReceipt(input),
     readThesisProfile: (input) => connection.client.port.readThesisProfile(input),
     readThesisProfilePart: (input) => connection.client.port.readThesisProfilePart(input),
     stageThesisProfilePart: (id, input) => connection.client.port.stageThesisProfilePart(id, input),
