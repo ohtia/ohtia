@@ -28,6 +28,8 @@ import {
   isReplyAgent,
   type ReplyAgent,
   isDiagnosticTime,
+  isStageCompletion,
+  isStageTransition,
   researchCommands,
   staleRevision,
   type ConversationRecord,
@@ -340,6 +342,7 @@ const payloadKeys = {
   "profile.save": ["projectId", "expectedRevision", "patch"],
   "profile.review": ["projectId", "intent"],
   "focus.select": ["projectId", "intent"],
+  "stage.complete": ["projectId", "stageId", "expectedRevision", "completion"],
   "stage.transition": ["projectId", "stageId", "expectedRevision", "decision"],
   "manuscript.create": ["projectId", "title"],
   "manuscript.save": ["projectId", "draftId", "expectedRevisionId", "saveReason", "markdown"],
@@ -397,7 +400,14 @@ export async function applyResearchCommand(
           return failure("invalid_message");
         hex = focusHash(input.payload);
         break;
+      case "stage.complete":
       case "stage.transition":
+        if (
+          input.command === "stage.complete"
+            ? !isStageCompletion(input.payload)
+            : !isStageTransition(input.payload)
+        )
+          return failure("invalid_message");
         hex = stageTransitionHash(input.payload);
         break;
       case "manuscript.create": {
@@ -781,6 +791,7 @@ export async function applyResearchCommand(
       result = recorded.value;
       break;
     }
+    case "stage.complete":
     case "stage.transition": {
       const recorded = await applyStageTransition(db, input.payload, input.operationId, now);
       if (!recorded.ok) return recorded;
@@ -1047,7 +1058,7 @@ export async function researchReceiptResult(
     return manuscriptReceiptResult(db, receipt.command, receipt.operation_id, receipt.result_id);
   if (receipt.command === "focus.select")
     return focusWrite(db, receipt.operation_id, receipt.result_id);
-  if (receipt.command === "stage.transition")
+  if (receipt.command === "stage.transition" || receipt.command === "stage.complete")
     return stageReceiptResult(db, receipt.operation_id, receipt.result_id);
   if (receipt.command === "profile.review")
     return profileReviewWrite(db, receipt.operation_id, receipt.result_id);

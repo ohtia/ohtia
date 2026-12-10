@@ -6,6 +6,8 @@ import {
   decodeText,
   encodeEnvelope,
   encodeProfileContent,
+  isStageSnapshot,
+  localFocusWording,
   type Envelope,
   type FocusIntent,
   type FocusReceipt,
@@ -24,12 +26,15 @@ import {
   type Request,
   type StageTransitionPayload,
   type StageTransitionDetails,
+  type StageCompletionPayload,
+  type ProfileReviewDecision,
 } from "@ohtia/contracts";
 import { bytes, identifier, newId } from "../packages/utility/src/research.js";
 import type { DurableProvider } from "../packages/utility/src/durable-provider.js";
 import { ResearchService } from "../packages/utility/src/research-service.js";
 import {
   preResearchFocusSql,
+  preOnboardingCompletionSql,
   preResearchStageSql,
 } from "../tooling/storage-legacy-consultation-fixture.mjs";
 import { proposeSetup } from "./fixtures/project-setup.js";
@@ -137,7 +142,7 @@ function history(f: Fixture, projectId: string, revision: number) {
   });
 }
 
-function receipt(f: Fixture, command: ReturnType<typeof enter>) {
+function receipt(f: Fixture, command: ReturnType<typeof enter> | ReturnType<typeof complete>) {
   return read(f, {
     ...authority,
     operation: "stage.receipt",
@@ -157,7 +162,7 @@ async function researcherMessage(f: Fixture, projectId: string) {
   return { artifact: "conversation_message", id: messages[0]!.id, revision: 1 } as const;
 }
 
-function persistReviewedCompletion(
+function persistLegacyCompletion(
   f: Fixture,
   projectId: string,
   previousId: string,
@@ -168,7 +173,12 @@ function persistReviewedCompletion(
   const id = newId();
   try {
     db.pragma("foreign_keys = ON");
+    const trigger = db
+      .prepare("SELECT sql FROM sqlite_schema WHERE name='onboarding_completion_receipt'")
+      .pluck()
+      .get() as string;
     db.transaction(() => {
+      db.exec("DROP TRIGGER onboarding_completion_receipt");
       db.prepare(
         `INSERT INTO research_stage_decisions
         (id,project_id,stage,revision,project_order,kind,preceding_state,previous_decision_id,
@@ -182,12 +192,361 @@ function persistReviewedCompletion(
         (operation_id,command,payload_sha256,result_id,created_at)
         VALUES ('test-reviewed-milestone','stage.complete',zeroblob(32),?,'2026-01-01T11:00:00.000Z')`,
       ).run(id);
+      db.exec(trigger);
     })();
   } finally {
     db.close();
   }
   return identifier(id);
 }
+
+function complete(
+  projectId: string,
+  snapshot: Awaited<ReturnType<typeof completionSnapshot>>,
+  operationId = "complete-onboarding",
+) {
+  return {
+    command: "stage.complete" as const,
+    operationId,
+    payload: {
+      projectId,
+      stageId,
+      expectedRevision: snapshot.revision,
+      completion: {
+        profileRevisionId: snapshot.profileRevisionId!,
+        references: snapshot.review.references,
+        reason: "The reviewed context supports a useful local focus.",
+        artifacts: [],
+        remainingConditions: [
+          ...snapshot.review.remainingConditions,
+          "Ask about the bibliography later.",
+        ],
+      },
+    } satisfies StageCompletionPayload,
+  };
+}
+
+async function completionSnapshot(f: Fixture, projectId: string) {
+  const stage = value(await snapshot(f, projectId)) as import("@ohtia/contracts").StageSnapshot;
+  expect(stage.completion?.status).toBe("ready");
+  if (stage.completion?.status !== "ready") throw new Error("Completion inputs unavailable");
+  return { ...stage, review: stage.completion };
+}
+
+async function reviewProfile(
+  f: Fixture,
+  projectId: string,
+  profileRevisionId: string,
+  operationId: string,
+  expectedReviewId: string | null = null,
+  decision: ProfileReviewDecision = "confirmed",
+) {
+  return value(
+    await f.store.executeResearchCommand({
+      command: "profile.review",
+      operationId,
+      payload: {
+        projectId,
+        intent: {
+          profileRevisionId,
+          expectedReviewId,
+          decision,
+          locale: "en-US",
+          remainingConditions: ["The institution has yet to confirm a date."],
+        },
+      },
+    }),
+  ).resultId;
+}
+
+describe("Onboarding milestone completion", () => {
+  it("revalidates the exact profile review and focus after changes, then persists a single partial-profile completion", async () => {
+    const f = storageFixture();
+    await f.store.open();
+    const projectId = await confirmed(f, "complete");
+    const saved = value(await f.store.executeResearchCommand(profile(projectId, 0)));
+    const reviewed = await reviewProfile(f, projectId, saved.resultId, "review-1");
+    const beforeStart = value(
+      await f.store.executeResearchCommand(
+        focusChoice(projectId, "focus-before-stage", {
+          expectedRevision: 0,
+          action: "clarify_question",
+          inputs: { profileRevisionId: saved.resultId, stage: null },
+        }),
+      ),
+    );
+    const first = value(
+      await f.store.executeResearchCommand(enter(projectId, { profileRevisionId: saved.resultId })),
+    );
+    const firstSnapshot = await completionSnapshot(f, projectId);
+    expect(firstSnapshot.review.references).toEqual({
+      profileReviewId: reviewed,
+      focusId: beforeStart.resultId,
+      focusRevision: 1,
+    });
+    const candidate = complete(projectId, firstSnapshot);
+    expect(
+      await f.store.executeResearchCommand({
+        ...candidate,
+        payload: { ...candidate.payload, expectedRevision: 0 },
+      }),
+    ).toEqual(staleRevision(1));
+    // A second thesis remains at revision zero even if named input IDs resolve in the first thesis.
+    const otherProject = await confirmed(f, "not-started");
+    expect(
+      await f.store.executeResearchCommand({
+        ...candidate,
+        payload: { ...candidate.payload, projectId: otherProject, expectedRevision: 0 },
+      }),
+    ).toEqual(failure("stage_state_changed"));
+    expect(await history(f, otherProject, 1)).toEqual(failure("record_not_found"));
+
+    const current = value(await f.store.executeResearchCommand(profile(projectId, 1)));
+    expect(await snapshot(f, projectId)).toMatchObject({
+      value: { completion: { status: "profile_review_required" } },
+    });
+    expect(await f.store.executeResearchCommand(candidate)).toEqual(failure("input_changed"));
+    const updatedReview = await reviewProfile(f, projectId, current.resultId, "review-2", reviewed);
+    expect(await snapshot(f, projectId)).toMatchObject({
+      value: { completion: { status: "feasible_focus_required" } },
+    });
+    expect(
+      await f.store.executeResearchCommand({
+        ...candidate,
+        payload: {
+          ...candidate.payload,
+          completion: {
+            ...candidate.payload.completion,
+            profileRevisionId: current.resultId,
+            references: {
+              ...candidate.payload.completion.references,
+              profileReviewId: updatedReview,
+            },
+          },
+        },
+      }),
+    ).toEqual(failure("input_changed"));
+    const choose = async (revision: number, action: "take_notes" | "write_manuscript") =>
+      value(
+        await f.store.executeResearchCommand(
+          focusChoice(projectId, `focus-${String(revision)}`, {
+            expectedRevision: revision,
+            action,
+            inputs: {
+              profileRevisionId: current.resultId,
+              stage: { stageId, decisionId: first.resultId, revision: 1 },
+            },
+          }),
+        ),
+      );
+    await choose(1, "take_notes");
+    const previousFocus = complete(projectId, await completionSnapshot(f, projectId));
+    const focus = await choose(2, "write_manuscript");
+    expect(await f.store.executeResearchCommand(previousFocus)).toEqual(failure("input_changed"));
+    const beforeBlocker = complete(projectId, await completionSnapshot(f, projectId));
+    const blocker = await reviewProfile(
+      f,
+      projectId,
+      current.resultId,
+      "blocked-review",
+      updatedReview,
+      "unresolved",
+    );
+    expect(await snapshot(f, projectId)).toMatchObject({
+      value: { state: "in-progress", completion: { status: "profile_review_required" } },
+    });
+    expect(await f.store.executeResearchCommand(beforeBlocker)).toEqual(failure("input_changed"));
+    expect(await history(f, projectId, 2)).toEqual(failure("record_not_found"));
+    const finalReview = await reviewProfile(
+      f,
+      projectId,
+      current.resultId,
+      "final-review",
+      blocker,
+    );
+    const request = complete(projectId, await completionSnapshot(f, projectId));
+    expect(
+      await f.store.executeResearchCommand({
+        ...request,
+        payload: {
+          ...request.payload,
+          completion: { ...request.payload.completion, remainingConditions: [] },
+        },
+      }),
+    ).toEqual(failure("input_changed"));
+    const result = value(await f.store.executeResearchCommand(request));
+    expect(result.stageDecision).toMatchObject({
+      kind: "complete",
+      state: "done",
+      revision: 2,
+      actor: "researcher",
+      profileRevisionId: current.resultId,
+      reason: request.payload.completion.reason,
+      remainingConditions: request.payload.completion.remainingConditions,
+      references: { profileReviewId: finalReview, focusId: focus.resultId, focusRevision: 3 },
+    });
+    expect(
+      await f.store.executeResearchCommand({
+        ...request,
+        operationId: "duplicate-confirmation",
+        payload: { ...request.payload, expectedRevision: 2 },
+      }),
+    ).toEqual(failure("stage_state_changed"));
+    expect(await history(f, projectId, 3)).toEqual(failure("record_not_found"));
+    await f.store.close();
+    await f.store.open();
+    expect(await f.store.executeResearchCommand(request)).toEqual({ ok: true, value: result });
+    expect(await receipt(f, request)).toMatchObject({ ok: true, value: { receipt: result } });
+    expect(await history(f, projectId, 2)).toEqual({ ok: true, value: result.stageDecision });
+    expect(
+      await receipt(f, {
+        ...request,
+        payload: {
+          ...request.payload,
+          completion: { ...request.payload.completion, reason: "Changed" },
+        },
+      }),
+    ).toEqual(failure("operation_conflict"));
+    expect(
+      await receipt(f, { ...candidate, operationId: first.stageDecision!.operationId }),
+    ).toEqual(failure("operation_conflict"));
+    expect(
+      await f.store.executeResearchCommand({ ...request, command: "stage.transition" } as never),
+    ).toEqual(failure("invalid_message"));
+  });
+
+  it("requires a useful next focus after the selected profile review has been performed", async () => {
+    const f = storageFixture();
+    await f.store.open();
+    const projectId = await confirmed(f, "complete-suggestion");
+    const command = profile(projectId, 0);
+    const saved = value(
+      await f.store.executeResearchCommand({
+        ...command,
+        payload: {
+          ...command.payload,
+          patch: encodeProfileContent({
+            schemaVersion: 2,
+            fields: {
+              working_point: {
+                state: "known",
+                value: "Working notes",
+                origin: { kind: "researcher_statement" },
+              },
+            },
+          }),
+        },
+      }),
+    );
+    const stage = value(
+      await f.store.executeResearchCommand(enter(projectId, { profileRevisionId: saved.resultId })),
+    );
+    const inputs = {
+      profileRevisionId: saved.resultId,
+      stage: { stageId, decisionId: stage.resultId, revision: 1 },
+    };
+    const choose = (
+      actionId: "review_profile" | "report_question",
+      action: "review_existing_work" | "clarify_question",
+      expectedRevision: number,
+    ) =>
+      f.store.executeResearchCommand(
+        focusChoice(projectId, actionId, {
+          action,
+          inputs,
+          expectedRevision,
+          suggestion: {
+            actionId,
+            inputs,
+            locale: "en-US",
+            wording: localFocusWording("en-US", actionId, action),
+          },
+        }),
+      );
+    value(await choose("review_profile", "review_existing_work", 0));
+    await reviewProfile(f, projectId, saved.resultId, "reviewed-for-focus");
+    expect(await snapshot(f, projectId)).toMatchObject({
+      value: { state: "in-progress", completion: { status: "feasible_focus_required" } },
+    });
+    value(await choose("report_question", "clarify_question", 1));
+    const ready = value(await snapshot(f, projectId));
+    expect(isStageSnapshot(ready)).toBe(true);
+    expect(ready).toMatchObject({
+      completion: {
+        status: "ready",
+        focusSuggestion: {
+          locale: "en-US",
+          wording: localFocusWording("en-US", "report_question", "clarify_question"),
+        },
+      },
+    });
+  });
+
+  it("upgrades schema 46 with retained inputs and rolls back completion when its receipt cannot be committed", async () => {
+    const f = storageFixture();
+    await f.store.open();
+    const projectId = await confirmed(f, "complete-upgrade");
+    const saved = value(await f.store.executeResearchCommand(profile(projectId, 0)));
+    const started = value(
+      await f.store.executeResearchCommand(enter(projectId, { profileRevisionId: saved.resultId })),
+    );
+    expect(await snapshot(f, projectId)).toMatchObject({
+      value: { completion: { status: "profile_review_required" } },
+    });
+    await reviewProfile(f, projectId, saved.resultId, "review-upgrade");
+    expect(await snapshot(f, projectId)).toMatchObject({
+      value: { completion: { status: "feasible_focus_required" } },
+    });
+    await f.store.executeResearchCommand(
+      focusChoice(projectId, "focus-upgrade", {
+        expectedRevision: 0,
+        action: "take_notes",
+        inputs: { profileRevisionId: saved.resultId, stage: null },
+      }),
+    );
+    await f.store.close();
+    const prior = f.raw();
+    prior.exec(preOnboardingCompletionSql);
+    expect(prior.pragma("user_version", { simple: true })).toBe(46);
+    prior.close();
+    await f.store.open();
+    const upgraded = f.raw();
+    expect(upgraded.pragma("user_version", { simple: true })).toBe(47);
+    const request = complete(projectId, await completionSnapshot(f, projectId));
+    upgraded.exec(
+      "CREATE TRIGGER refuse_completion BEFORE INSERT ON command_receipts WHEN NEW.command='stage.complete' BEGIN SELECT RAISE(ABORT,'Synthetic receipt refusal'); END",
+    );
+    expect(await f.store.executeResearchCommand(request)).toEqual(failure("storage_failed"));
+    expect(await history(f, projectId, 1)).toEqual({ ok: true, value: started.stageDecision });
+    expect(await history(f, projectId, 2)).toEqual(failure("record_not_found"));
+    expect(
+      upgraded.prepare("SELECT count(*) AS hits FROM onboarding_completion_inputs").get(),
+    ).toEqual({ hits: 0 });
+    upgraded.exec("DROP TRIGGER refuse_completion");
+    const completed = value(await f.store.executeResearchCommand(request));
+    expect(() => upgraded.exec("UPDATE onboarding_completion_inputs SET focus_revision=0")).toThrow(
+      "Immutable Onboarding completion inputs",
+    );
+    expect(() => upgraded.exec("DELETE FROM onboarding_completion_inputs")).toThrow(
+      "Immutable Onboarding completion inputs",
+    );
+    upgraded.close();
+    const reopen = enter(projectId, {
+      expectedRevision: 2,
+      profileRevisionId: saved.resultId,
+      transition: {
+        kind: "reopen",
+        reviewedDecisionId: completed.resultId,
+        nextReviewCondition: "Recheck the focus.",
+      },
+    });
+    value(
+      await f.store.executeResearchCommand({ ...reopen, operationId: "reopen-real-completion" }),
+    );
+    expect(await receipt(f, request)).toMatchObject({ value: { receipt: completed } });
+    expect(await history(f, projectId, 2)).toEqual({ ok: true, value: completed.stageDecision });
+  });
+});
 
 describe("research stage decisions in file-backed SQLite", () => {
   it("upgrades schema 39 with its profile and receipt intact and reads each stage without opening it", async () => {
@@ -203,7 +562,7 @@ describe("research stage decisions in file-backed SQLite", () => {
     prior.close();
     await f.store.open();
     const upgraded = f.raw();
-    expect(upgraded.pragma("user_version", { simple: true })).toBe(46);
+    expect(upgraded.pragma("user_version", { simple: true })).toBe(47);
     upgraded.close();
     const checkpointDir = path.join(f.root, "recovery", "migrations");
     expect(
@@ -243,6 +602,7 @@ describe("research stage decisions in file-backed SQLite", () => {
         decisionId: null,
         revision: 0,
         latestEntry: null,
+        completion: null,
         enter: stageId === "onboarding" ? "available" : "workflow_unavailable",
         reopen: stageId === "onboarding" ? "wrong_state" : "workflow_unavailable",
       });
@@ -361,13 +721,25 @@ describe("research stage decisions in file-backed SQLite", () => {
         })(),
       ).toThrow("Invalid research stage receipt");
 
+      expect(() =>
+        db.transaction(() => {
+          complete();
+          receipt.run("stage.complete", completionId);
+        })(),
+      ).toThrow("Invalid Onboarding completion receipt");
+      const trigger = db
+        .prepare("SELECT sql FROM sqlite_schema WHERE name='onboarding_completion_receipt'")
+        .pluck()
+        .get() as string;
       db.transaction(() => {
+        db.exec("DROP TRIGGER onboarding_completion_receipt");
         complete();
         expect(() => attach.run(completionId, bytes(foreign.id))).toThrow(
           "Invalid research stage artifact",
         );
         attach.run(completionId, bytes(local.id));
         receipt.run("stage.complete", completionId);
+        db.exec(trigger);
       })();
 
       expect(() => attach.run(previousId, bytes(local.id))).toThrow(
@@ -453,7 +825,7 @@ describe("research stage decisions in file-backed SQLite", () => {
     );
     const first = enter(projectId, { profileRevisionId: oldProfile });
     const started = value(await f.store.executeResearchCommand(first));
-    const reviewedDecisionId = persistReviewedCompletion(
+    const reviewedDecisionId = persistLegacyCompletion(
       f,
       projectId,
       started.resultId,
@@ -922,7 +1294,7 @@ describe("research focus in file-backed SQLite", () => {
       }),
     ).profileChange!.revision.revisionId;
     const message = await researcherMessage(f, projectId);
-    const done = persistReviewedCompletion(f, projectId, stage.resultId, restored, message.id);
+    const done = persistLegacyCompletion(f, projectId, stage.resultId, restored, message.id);
     expect(await focusSnapshot(f, projectId)).toMatchObject({
       changedFields: ["topic"],
       stageChanged: true,
@@ -1031,7 +1403,7 @@ describe("research focus in file-backed SQLite", () => {
 
       const edited = value(await f.store.executeResearchCommand(profile(projectId, 1)));
       const evidence = await researcherMessage(f, projectId);
-      const completed = persistReviewedCompletion(
+      const completed = persistLegacyCompletion(
         f,
         projectId,
         stage.resultId,

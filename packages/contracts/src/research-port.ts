@@ -56,6 +56,10 @@ import {
   isStageSnapshot,
   isStageTransition,
   isStageTransitionResult,
+  isStageCompletion,
+  isStageCompletionResult,
+  type StageCompletionPayload,
+  type StageCompletionResult,
   type ResearchStageId,
   type StageDecision,
   type StageReceiptResult,
@@ -156,6 +160,7 @@ export const researchOperations = [
   "stage.read",
   "stage.history",
   "stage.transition",
+  "stage.complete",
   "stage.receipt",
   "focus.read",
   "focus.select",
@@ -831,7 +836,10 @@ export interface ResearchInputs {
   "stage.read": ProjectResearchScope & { readonly stageId: ResearchStageId };
   "stage.history": ResearchInputs["stage.read"] & { readonly revision: number };
   "stage.transition": ProjectResearchScope & StageTransitionPayload;
-  "stage.receipt": ResearchInputs["stage.transition"] & { readonly operationId: string };
+  "stage.complete": ProjectResearchScope & StageCompletionPayload;
+  "stage.receipt": (ResearchInputs["stage.transition"] | ResearchInputs["stage.complete"]) & {
+    readonly operationId: string;
+  };
   "profile.reviewRead": ProjectResearchScope & { readonly reviewId: string | null };
   "profile.review": ProjectResearchScope & ResearchPayloads["profile.review"];
   "profile.reviewReceipt": ResearchInputs["profile.review"] & { readonly operationId: string };
@@ -958,6 +966,7 @@ export interface ResearchOutputs {
   "stage.read": StageSnapshot;
   "stage.history": StageDecision;
   "stage.transition": StageTransitionResult;
+  "stage.complete": StageCompletionResult;
   "stage.receipt": StageReceiptResult;
   "profile.reviewRead": ProfileReviewSnapshot;
   "profile.review": ProfileReviewWrite;
@@ -1083,6 +1092,10 @@ export interface ResearchPort {
     operationId: string,
     input: ResearchInputs["stage.transition"],
   ): PortCall<StageTransitionResult>;
+  completeResearchStage(
+    operationId: string,
+    input: ResearchInputs["stage.complete"],
+  ): PortCall<StageCompletionResult>;
   readStageReceipt(input: ResearchInputs["stage.receipt"]): PortCall<StageReceiptResult>;
   readProfileReview(input: ResearchInputs["profile.reviewRead"]): PortCall<ProfileReviewSnapshot>;
   recordProfileReview(
@@ -1263,6 +1276,7 @@ export function isResearchMutation(value: string): value is WindowResearchComman
     "privateNote.create",
     "privateNote.save",
     "stage.transition",
+    "stage.complete",
     "focus.select",
     "project.confirmSetup",
     "project.rejectSetup",
@@ -1480,6 +1494,7 @@ export function projectResearchScope(request: Request): ProjectResearchScope | u
     case "stage.read":
     case "stage.history":
     case "stage.transition":
+    case "stage.complete":
     case "stage.receipt":
     case "focus.read":
     case "focus.select":
@@ -1920,12 +1935,17 @@ export function researchInput(operation: ResearchOperation, value: unknown): boo
       return (
         obj(value) && opaque(value.subscriptionId) && isStageTransition(value, ["subscriptionId"])
       );
+    case "stage.complete":
+      return (
+        obj(value) && opaque(value.subscriptionId) && isStageCompletion(value, ["subscriptionId"])
+      );
     case "stage.receipt":
       return (
         obj(value) &&
         opaque(value.subscriptionId) &&
         opaque(value.operationId) &&
-        isStageTransition(value, ["subscriptionId", "operationId"])
+        (isStageTransition(value, ["subscriptionId", "operationId"]) ||
+          isStageCompletion(value, ["subscriptionId", "operationId"]))
       );
     case "profile.reviewRead":
       return (
@@ -2707,6 +2727,7 @@ export function researchOutput(operation: ResearchOperation, value: unknown): bo
   if (operation === "stage.read") return isStageSnapshot(value);
   if (operation === "stage.history") return isStageDecision(value);
   if (operation === "stage.transition") return isStageTransitionResult(value);
+  if (operation === "stage.complete") return isStageCompletionResult(value);
   if (operation === "stage.receipt")
     return (
       exact(value, ["projectId", "stageId", "operationId", "receipt"]) &&
@@ -2714,7 +2735,7 @@ export function researchOutput(operation: ResearchOperation, value: unknown): bo
       isResearchStage(value.stageId) &&
       opaque(value.operationId) &&
       (value.receipt === null ||
-        (isStageTransitionResult(value.receipt) &&
+        ((isStageTransitionResult(value.receipt) || isStageCompletionResult(value.receipt)) &&
           value.receipt.stageDecision.projectId === value.projectId &&
           value.receipt.stageDecision.stageId === value.stageId &&
           value.receipt.stageDecision.operationId === value.operationId))
@@ -3373,14 +3394,30 @@ function stageDecisionMatches(
   decision: unknown,
   operationId: unknown,
 ): boolean {
-  if (!isStageDecision(decision) || !obj(input.decision) || !obj(input.decision.transition))
+  if (
+    !isStageDecision(decision) ||
+    decision.projectId !== input.projectId ||
+    decision.stageId !== input.stageId ||
+    decision.operationId !== operationId ||
+    decision.expectedRevision !== input.expectedRevision
+  )
     return false;
+  if (obj(input.completion)) {
+    const { profileRevisionId, reason, artifacts, remainingConditions, references } =
+      input.completion;
+    return (
+      decision.kind === "complete" &&
+      decision.references !== undefined &&
+      decision.profileRevisionId === profileRevisionId &&
+      decision.reason === reason &&
+      canonicalJson(decision.references) === canonicalJson(references) &&
+      canonicalJson(decision.artifacts) === canonicalJson(artifacts) &&
+      canonicalJson(decision.remainingConditions) === canonicalJson(remainingConditions)
+    );
+  }
+  if (!obj(input.decision) || !obj(input.decision.transition)) return false;
   const { transition, profileRevisionId, reason, artifacts, remainingConditions } = input.decision;
   return (
-    decision.projectId === input.projectId &&
-    decision.stageId === input.stageId &&
-    decision.operationId === operationId &&
-    decision.expectedRevision === input.expectedRevision &&
     decision.kind === transition.kind &&
     decision.profileRevisionId === profileRevisionId &&
     decision.reason === reason &&
@@ -3576,7 +3613,7 @@ export function researchResultMatches(
       output.stageId === input.stageId &&
       (operation === "stage.read" || output.revision === input.revision)
     );
-  if (operation === "stage.transition")
+  if (operation === "stage.transition" || operation === "stage.complete")
     return stageDecisionMatches(input, output.stageDecision, operationId);
   if (operation === "stage.receipt")
     return (

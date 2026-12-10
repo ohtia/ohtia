@@ -51,6 +51,23 @@ export async function verifyNavigatorSpecimen(page, url, engine, output) {
         .getByRole("button", { name: text("profile.section.research"), exact: true })
         .press("Enter");
       await expect(page.locator("main")).toHaveAttribute("data-opened", "research");
+      await navigator
+        .getByRole("button", { name: text("navigator.completion.review") })
+        .press("Enter");
+      const form = navigator.getByRole("form", { name: text("navigator.completion.review") });
+      const reason = form.getByRole("textbox", { name: text("navigator.completion.reason") });
+      await expect(reason).toBeFocused();
+      await reason.fill("A feasible step. · 실행 가능한 단계.");
+      const blocker = form.getByRole("checkbox", { name: text("navigator.completion.blocker") });
+      await blocker.press("Space");
+      const confirm = form.getByRole("button", { name: text("navigator.completion.confirm") });
+      await expect(confirm).toBeDisabled();
+      await blocker.press("Space");
+      await confirm.press("Enter");
+      await expect(page.locator("main")).toHaveAttribute("data-opened", "completion");
+      expect(await page.locator("main").evaluate((node) => node.scrollWidth)).toBeLessThanOrEqual(
+        320,
+      );
       if (output)
         await captureCatalog(page, {
           path: path.join(output, `${engine}-navigator-${locale}.png`),

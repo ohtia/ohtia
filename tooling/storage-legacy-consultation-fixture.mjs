@@ -131,7 +131,15 @@ import { objects as privateNotes } from "../packages/utility/src/migrations/0044
 
 import { objects as profileReviews } from "../packages/utility/src/migrations/0045_profile_reviews.mjs";
 
+export const preOnboardingCompletionSql = `
+  DROP TRIGGER onboarding_completion_receipt;
+  DROP TABLE onboarding_completion_inputs;
+  DELETE FROM kysely_migration WHERE name='0047_onboarding_completion';
+  DELETE FROM ohtia_migration_artifacts WHERE name='0047_onboarding_completion';
+  PRAGMA user_version=46;
+`;
 export const preResearchFocusSql = `
+  ${preOnboardingCompletionSql}
   DROP TRIGGER research_focus_receipt;
   DROP TABLE research_focus_revisions;
   DELETE FROM kysely_migration WHERE name='0046_research_focus';

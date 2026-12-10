@@ -18,6 +18,7 @@ import {
   type NavigatorFocusState,
   type NavigatorState,
 } from "./navigator-controller.js";
+import { OnboardingCompletion, type OnboardingCompletionActions } from "./onboarding-completion.js";
 import { NavigatorWeekly } from "./navigator-weekly.js";
 import { profileSectionIds, unanswered, type ProfileSection } from "./thesis-profile-fields.js";
 import "./thesis-profile.css";
@@ -318,6 +319,7 @@ export interface NavigatorViewProps {
   readonly stages: NavigatorState;
   readonly retryStages: () => void;
   readonly focusActions?: FocusActions | undefined;
+  readonly completionActions?: OnboardingCompletionActions | undefined;
   readonly profile: NavigatorProfile;
   readonly openProfile: (section?: ProfileSection) => void;
   /** Eligible controls for a stage, or `null` when there are none; the area is then absent. */
@@ -335,6 +337,7 @@ export function NavigatorView({
   stages,
   retryStages,
   focusActions,
+  completionActions,
   profile,
   openProfile,
   stageActions,
@@ -348,6 +351,7 @@ export function NavigatorView({
   const latestEntry = views && [...views.values()][0]?.snapshot.latestEntry;
   const [chosen, choose] = useState<string>();
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const stageHeading = useRef<HTMLHeadingElement>(null);
   const selectedId = chosen ?? latestEntry?.stageId ?? steps[0]?.id;
   const selected = steps.find((step) => step.id === selectedId) ?? steps[0];
   const items: Stage[] = views
@@ -491,7 +495,13 @@ export function NavigatorView({
           />
           {selected && (
             <section className="navigator-stage" aria-labelledby={`${id}-stage`}>
-              <h3 id={`${id}-stage`}>{name(selected)}</h3>
+              <h3
+                id={`${id}-stage`}
+                ref={stageHeading}
+                tabIndex={selected.id === "onboarding" ? -1 : undefined}
+              >
+                {name(selected)}
+              </h3>
               {selected.kind === "milestone" ? (
                 <p>{text("navigator.milestone.notReached")}</p>
               ) : (
@@ -592,6 +602,19 @@ export function NavigatorView({
                     )}
                   </div>
                 </>
+              )}
+              {selected.id === "onboarding" && completionActions && stages.completion && (
+                <OnboardingCompletion
+                  locale={locale}
+                  stage={view?.snapshot}
+                  state={stages.completion}
+                  reading={stages.reading}
+                  fallbackFocus={stageHeading}
+                  actions={completionActions}
+                  openProfile={() => {
+                    openProfile();
+                  }}
+                />
               )}
               {hasActions && <div className="navigator-stage-actions">{actions}</div>}
             </section>

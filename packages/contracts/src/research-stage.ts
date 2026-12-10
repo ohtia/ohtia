@@ -1,6 +1,8 @@
-import { isIdentifier, utf8Size } from "./port.js";
+import { isIdentifier, utf8Size, type InterfaceLocale } from "./port.js";
+import { isInterfaceLocale } from "./locale.js";
 import { isDiagnosticTime } from "./diagnostics.js";
 import { isUnicodeText } from "./canonical-json.js";
+import { researchFocusActions, type ResearchFocusAction } from "./research-focus.js";
 import { isResearchId } from "./research-port.js";
 
 export const researchStages = [
@@ -57,6 +59,7 @@ export interface StageSnapshot {
   readonly enter: StageActionAvailability;
   readonly reopen: StageActionAvailability;
   readonly latestEntry: StageReference | null;
+  readonly completion: OnboardingCompletionReview | null;
 }
 
 export type StageTransition =
@@ -72,6 +75,37 @@ export interface StageTransitionPayload {
   readonly stageId: ResearchStageId;
   readonly expectedRevision: number;
   readonly decision: StageTransitionDetails;
+}
+
+export interface OnboardingReferences {
+  readonly profileReviewId: string;
+  readonly focusId: string;
+  readonly focusRevision: number;
+}
+
+export type OnboardingCompletionReview =
+  | { readonly status: "profile_review_required" | "feasible_focus_required" }
+  | {
+      readonly status: "ready";
+      readonly references: OnboardingReferences;
+      readonly profileRevision: number;
+      readonly profileReviewSequence: number;
+      readonly focusAction: ResearchFocusAction;
+      readonly focusSuggestion: {
+        readonly wording: string;
+        readonly locale: InterfaceLocale;
+      } | null;
+      readonly remainingConditions: readonly string[];
+    };
+
+export interface StageCompletionPayload {
+  readonly projectId: string;
+  readonly stageId: "onboarding";
+  readonly expectedRevision: number;
+  readonly completion: Omit<StageTransitionDetails, "transition"> & {
+    readonly profileRevisionId: string;
+    readonly references: OnboardingReferences;
+  };
 }
 
 export interface StageTransitionDetails {
@@ -98,7 +132,12 @@ export type StageDecision = StageReference & {
         readonly precedingState: "not-started";
         readonly state: "in-progress";
       }
-    | { readonly kind: "complete"; readonly precedingState: "in-progress"; readonly state: "done" }
+    | {
+        readonly kind: "complete";
+        readonly precedingState: "in-progress";
+        readonly state: "done";
+        readonly references?: OnboardingReferences;
+      }
     | {
         readonly kind: "reopen";
         readonly precedingState: "done";
@@ -115,11 +154,20 @@ export interface StageTransitionResult {
   readonly stageDecision: Extract<StageDecision, { kind: "enter" | "reopen" }>;
 }
 
+export type StageCompletionResult = {
+  readonly resultId: string;
+  readonly stageDecision: Extract<StageDecision, { kind: "complete" }> & {
+    readonly stageId: "onboarding";
+    readonly profileRevisionId: string;
+    readonly references: OnboardingReferences;
+  };
+};
+
 export interface StageReceiptResult {
   readonly projectId: string;
   readonly stageId: ResearchStageId;
   readonly operationId: string;
-  readonly receipt: StageTransitionResult | null;
+  readonly receipt: StageTransitionResult | StageCompletionResult | null;
 }
 
 function shape(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
@@ -168,8 +216,72 @@ function artifacts(value: unknown): value is readonly StageArtifactVersion[] {
   );
 }
 
-function conditions(value: unknown): value is readonly string[] {
+export function isStageConditions(value: unknown): value is readonly string[] {
   return Array.isArray(value) && value.length <= 8 && value.every((item) => text(item, 256));
+}
+
+export function isStageReason(value: unknown): value is string {
+  return text(value, 1024);
+}
+
+function onboardingReferences(value: unknown): value is OnboardingReferences {
+  return (
+    shape(value, ["profileReviewId", "focusId", "focusRevision"]) &&
+    isResearchId(value.profileReviewId) &&
+    isResearchId(value.focusId) &&
+    number(value.focusRevision, 1)
+  );
+}
+
+function completionReview(value: unknown, profileRevisionId: unknown): boolean {
+  return (
+    (shape(value, ["status"]) &&
+      (value.status === "profile_review_required" || value.status === "feasible_focus_required")) ||
+    (shape(value, [
+      "status",
+      "references",
+      "profileRevision",
+      "profileReviewSequence",
+      "focusAction",
+      "focusSuggestion",
+      "remainingConditions",
+    ]) &&
+      value.status === "ready" &&
+      isResearchId(profileRevisionId) &&
+      onboardingReferences(value.references) &&
+      number(value.profileRevision, 1) &&
+      number(value.profileReviewSequence, 1) &&
+      researchFocusActions.some((action) => action === value.focusAction) &&
+      (value.focusSuggestion === null ||
+        (shape(value.focusSuggestion, ["wording", "locale"]) &&
+          text(value.focusSuggestion.wording, 512) &&
+          isInterfaceLocale(value.focusSuggestion.locale))) &&
+      isStageConditions(value.remainingConditions))
+  );
+}
+
+export function isStageCompletion(
+  value: unknown,
+  extraKeys: readonly string[] = [],
+): value is StageCompletionPayload {
+  return (
+    shape(value, ["projectId", "stageId", "expectedRevision", "completion", ...extraKeys]) &&
+    isResearchId(value.projectId) &&
+    value.stageId === "onboarding" &&
+    number(value.expectedRevision, 0) &&
+    shape(value.completion, [
+      "profileRevisionId",
+      "reason",
+      "artifacts",
+      "remainingConditions",
+      "references",
+    ]) &&
+    isResearchId(value.completion.profileRevisionId) &&
+    isStageReason(value.completion.reason) &&
+    artifacts(value.completion.artifacts) &&
+    isStageConditions(value.completion.remainingConditions) &&
+    onboardingReferences(value.completion.references)
+  );
 }
 
 function reopenFields(value: Record<string, unknown>): boolean {
@@ -206,7 +318,7 @@ export function isStageTransition(
     optionalId(value.decision.profileRevisionId) &&
     text(value.decision.reason, 1024) &&
     artifacts(value.decision.artifacts) &&
-    conditions(value.decision.remainingConditions) &&
+    isStageConditions(value.decision.remainingConditions) &&
     transition(value.decision.transition)
   );
 }
@@ -238,6 +350,7 @@ export function isStageSnapshot(value: unknown): value is StageSnapshot {
       "enter",
       "reopen",
       "latestEntry",
+      "completion",
     ]) &&
     isResearchId(value.projectId) &&
     isResearchStage(value.stageId) &&
@@ -250,7 +363,10 @@ export function isStageSnapshot(value: unknown): value is StageSnapshot {
     value.reopen === stageAction(value.stageId, value.state, "done") &&
     (value.latestEntry === null ||
       (shape(value.latestEntry, ["stageId", "decisionId", "revision"]) &&
-        reference(value.latestEntry)))
+        reference(value.latestEntry))) &&
+    (value.stageId === "onboarding" && value.state === "in-progress"
+      ? completionReview(value.completion, value.profileRevisionId)
+      : value.completion === null)
   );
 }
 
@@ -274,6 +390,7 @@ export function isStageDecision(value: unknown): value is StageDecision {
   ];
   return (
     (shape(value, keys) ||
+      shape(value, [...keys, "references"]) ||
       shape(value, [
         ...keys,
         "reviewedDecisionId",
@@ -291,9 +408,10 @@ export function isStageDecision(value: unknown): value is StageDecision {
     optionalId(value.profileRevisionId) &&
     text(value.reason, 1024) &&
     artifacts(value.artifacts) &&
-    conditions(value.remainingConditions) &&
+    isStageConditions(value.remainingConditions) &&
     (value.kind === "reopen"
-      ? value.precedingState === "done" &&
+      ? Object.hasOwn(value, "reviewedDecisionId") &&
+        value.precedingState === "done" &&
         value.state === "in-progress" &&
         value.revision >= 3 &&
         reopenFields(value) &&
@@ -301,13 +419,28 @@ export function isStageDecision(value: unknown): value is StageDecision {
         artifacts(value.affectedOutputs)
       : !Object.hasOwn(value, "reviewedDecisionId") &&
         (value.kind === "enter"
-          ? value.precedingState === "not-started" &&
+          ? !Object.hasOwn(value, "references") &&
+            value.precedingState === "not-started" &&
             value.state === "in-progress" &&
             value.revision === 1
           : value.kind === "complete" &&
             value.precedingState === "in-progress" &&
             value.state === "done" &&
-            value.revision >= 2))
+            value.revision >= 2 &&
+            (!Object.hasOwn(value, "references") ||
+              (value.stageId === "onboarding" &&
+                isResearchId(value.profileRevisionId) &&
+                onboardingReferences(value.references)))))
+  );
+}
+
+export function isStageCompletionResult(value: unknown): value is StageCompletionResult {
+  return (
+    shape(value, ["resultId", "stageDecision"]) &&
+    isStageDecision(value.stageDecision) &&
+    value.stageDecision.kind === "complete" &&
+    value.stageDecision.references !== undefined &&
+    value.resultId === value.stageDecision.decisionId
   );
 }
 

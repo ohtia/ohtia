@@ -307,6 +307,7 @@ export function createFoundationPort(
             entry.request.operation === "profile.save" ||
               entry.request.operation === "profile.review" ||
               entry.request.operation === "stage.transition" ||
+              entry.request.operation === "stage.complete" ||
               entry.request.operation === "focus.select" ||
               entry.request.operation === "manuscript.create" ||
               entry.request.operation === "manuscript.save" ||
@@ -643,6 +644,7 @@ export function createFoundationPort(
     readResearchStage: (input) => call("stage.read", input),
     readStageDecision: (input) => call("stage.history", input),
     transitionResearchStage: (id, input) => call("stage.transition", input, id),
+    completeResearchStage: (id, input) => call("stage.complete", input, id),
     readStageReceipt: (input) => call("stage.receipt", input),
     readProfileReview: (input) => call("profile.reviewRead", input),
     recordProfileReview: (id, input) => call("profile.review", input, id),

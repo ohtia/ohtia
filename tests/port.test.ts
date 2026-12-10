@@ -345,6 +345,7 @@ describe("P3 bounded named bridge with deterministic transport peers", () => {
         "readResearchStage",
         "readStageDecision",
         "transitionResearchStage",
+        "completeResearchStage",
         "readStageReceipt",
         "readThesisProfile",
         "readThesisProfilePart",

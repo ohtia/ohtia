@@ -182,5 +182,9 @@
   {
     "name": "0046_research_focus",
     "sha256": "3a42bba4b87286e8ac35d860f34f4f4cbba28724c921d479db26cc594b0cd252"
+  },
+  {
+    "name": "0047_onboarding_completion",
+    "sha256": "17b97aee15764ea0120974ca0e5e4bac84f52ddee130b85abe9b4fd0eea0b546"
   }
 ]

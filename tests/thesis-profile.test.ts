@@ -129,7 +129,7 @@ describe("thesis profile storage", () => {
     } as const;
     const raw = f.raw();
     try {
-      expect(raw.pragma("user_version", { simple: true })).toBe(46);
+      expect(raw.pragma("user_version", { simple: true })).toBe(47);
       raw.exec(`CREATE TRIGGER fail_review_receipt BEFORE INSERT ON command_receipts
         WHEN NEW.command='profile.review' BEGIN SELECT RAISE(ABORT,'Synthetic receipt failure'); END`);
       expect(await f.store.executeResearchCommand(command)).toEqual(failure("storage_failed"));
