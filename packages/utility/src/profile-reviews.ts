@@ -126,7 +126,7 @@ export async function recordProfileReview(
 
 export async function readProfileReview(
   db: Kysely<ResearchSchema>,
-  { projectId, reviewId }: ResearchInputs["profile.reviewRead"],
+  { projectId, reviewId }: Pick<ResearchInputs["profile.reviewRead"], "projectId" | "reviewId">,
 ): Promise<Outcome<ProfileReviewSnapshot>> {
   const project = await confirmedThesis(db, projectId);
   if (!project.ok) return project;

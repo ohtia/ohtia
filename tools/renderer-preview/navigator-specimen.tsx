@@ -7,11 +7,23 @@ import {
   type ResearchStageId,
 } from "../../packages/contracts/dist/index.js";
 import { NavigatorView } from "../../packages/renderer/src/navigator-view.js";
-import type { NavigatorState } from "../../packages/renderer/src/navigator-controller.js";
+import type {
+  CompletionDraft,
+  NavigatorState,
+} from "../../packages/renderer/src/navigator-controller.js";
 
 const origin = { kind: "researcher_statement" } as const;
 const projectId = "catalog-project";
 const entry = { stageId: "onboarding" as const, decisionId: "catalog-record", revision: 1 };
+const review = {
+  status: "ready",
+  profileRevision: 1,
+  profileReviewSequence: 1,
+  focusAction: "take_notes",
+  focusSuggestion: null,
+  references: { profileReviewId: "catalog-review", focusId: "catalog-focus", focusRevision: 1 },
+  remainingConditions: ["지도교수와 마감일 확인 · Confirm the deadline"],
+} as const;
 const stages: NavigatorState = {
   projectId,
   reading: false,
@@ -42,7 +54,8 @@ const stages: NavigatorState = {
             state,
             revision: started ? 1 : 0,
             decisionId: started ? "catalog-record" : null,
-            profileRevisionId: null,
+            profileRevisionId: "catalog-profile",
+            completion: started ? review : null,
             enter: stageAction(stageId, state, "not-started"),
             reopen: stageAction(stageId, state, "done"),
             latestEntry: entry,
@@ -75,6 +88,7 @@ export function NavigatorSpecimen() {
   const locale = query.get("locale") === "ko-KR" ? "ko-KR" : "en-US";
   const appearance = query.get("appearance") === "dark" ? "dark" : "light";
   const [opened, open] = useState<string>("none");
+  const [completion, setCompletion] = useState<CompletionDraft>();
   useLayoutEffect(() => {
     document.documentElement.lang = locale;
     document.documentElement.dataset.appearance = appearance;
@@ -97,7 +111,29 @@ export function NavigatorSpecimen() {
         subtitle="부제 · Optional subtitle"
         projectType="thesis"
         steps={projectWorkflows.thesis}
-        stages={stages}
+        stages={{ ...stages, completion: { draft: completion, saving: false } }}
+        completionActions={{
+          reviewCompletion: () => {
+            setCompletion({
+              review,
+              profileRevisionId: "catalog-profile",
+              stageRevision: 1,
+              reason: "",
+              questions: "",
+              blocked: false,
+            });
+          },
+          editCompletion: (patch) => {
+            if (completion) setCompletion({ ...completion, ...patch });
+          },
+          cancelCompletion: () => {
+            setCompletion(undefined);
+          },
+          confirmCompletion: () => {
+            open("completion");
+          },
+          reconcileCompletion: () => {},
+        }}
         retryStages={() => {}}
         profile={{
           saved: {

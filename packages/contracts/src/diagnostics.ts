@@ -205,6 +205,7 @@ export const diagnosticCatalog = Object.freeze({
     "success",
     [],
   ),
+  "ohtia.stage.completion_recorded": event("data_service", "stage.complete", "INFO", "success", []),
   "ohtia.profile.review_recorded": event("data_service", "profile.review", "INFO", "success", []),
   "ohtia.profile.saved": event("data_service", "profile.save", "INFO", "success", []),
   "ohtia.project.renamed": event("data_service", "project.rename", "INFO", "success", []),

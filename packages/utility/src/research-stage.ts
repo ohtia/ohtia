@@ -2,7 +2,7 @@ import {
   canonicalJson,
   failure,
   isStageDecision,
-  isStageTransition,
+  isStageCompletionResult,
   stageAction,
   staleRevision,
   type Outcome,
@@ -14,11 +14,16 @@ import {
   type StageReference,
   type StageSnapshot,
   type StageTransitionPayload,
+  type StageCompletionPayload,
+  type OnboardingCompletionReview,
   type StageTransitionResult,
+  type StageCompletionResult,
   type StageReceiptResult,
 } from "@ohtia/contracts";
 import type { Kysely } from "kysely";
 import { bytes, identifier, newId, type ResearchSchema } from "./research.js";
+import { readFocus } from "./research-focus.js";
+import { readProfileReview } from "./profile-reviews.js";
 import { digest } from "./research-text.js";
 import {
   confirmedThesis,
@@ -45,6 +50,13 @@ export interface StageDecisionRow {
 }
 
 export interface ResearchStageSchema {
+  onboarding_completion_inputs: {
+    decision_id: Uint8Array;
+    project_id: Uint8Array;
+    stage: "onboarding";
+    profile_review_id: Uint8Array;
+    focus_revision: number;
+  };
   research_stage_decisions: StageDecisionRow;
   research_stage_artifacts: {
     decision_id: Uint8Array;
@@ -62,7 +74,16 @@ export function stageTransitionPayload(
   return { projectId, stageId, expectedRevision, decision };
 }
 
-export function stageTransitionHash(payload: StageTransitionPayload): string {
+export function stageCompletionPayload(
+  input: ResearchInputs["stage.complete"],
+): StageCompletionPayload {
+  const { projectId, stageId, expectedRevision, completion } = input;
+  return { projectId, stageId, expectedRevision, completion };
+}
+
+export function stageTransitionHash(
+  payload: StageTransitionPayload | StageCompletionPayload,
+): string {
   return digest(canonicalJson(payload));
 }
 
@@ -124,6 +145,19 @@ async function decision(db: Database, row: StageDecisionRow): Promise<StageDecis
           .where("id", "=", row.previous_decision_id)
           .executeTakeFirstOrThrow()
       : undefined;
+  const inputs =
+    row.kind === "complete"
+      ? await db
+          .selectFrom("onboarding_completion_inputs as inputs")
+          .innerJoin("research_focus_revisions as focus", (join) =>
+            join
+              .onRef("focus.project_id", "=", "inputs.project_id")
+              .onRef("focus.revision", "=", "inputs.focus_revision"),
+          )
+          .select(["inputs.profile_review_id", "inputs.focus_revision", "focus.id as focus_id"])
+          .where("inputs.decision_id", "=", row.id)
+          .executeTakeFirst()
+      : undefined;
   const value = {
     ...reference(row),
     projectId: identifier(row.project_id),
@@ -138,6 +172,13 @@ async function decision(db: Database, row: StageDecisionRow): Promise<StageDecis
     kind: row.kind,
     precedingState: row.preceding_state,
     state: stateOf(row),
+    ...(inputs && {
+      references: {
+        profileReviewId: identifier(inputs.profile_review_id),
+        focusId: identifier(inputs.focus_id),
+        focusRevision: inputs.focus_revision,
+      },
+    }),
     ...(reviewed && {
       reviewedDecisionId: identifier(reviewed.id),
       affectedProfileRevisionId:
@@ -152,13 +193,16 @@ async function decision(db: Database, row: StageDecisionRow): Promise<StageDecis
 
 export async function applyStageTransition(
   db: Database,
-  input: StageTransitionPayload,
+  input: StageTransitionPayload | StageCompletionPayload,
   operationId: string,
   observedAt: string,
 ): Promise<Outcome<Buffer>> {
-  if (!isStageTransition(input)) return failure("invalid_message");
-  const { stageId, expectedRevision } = input;
-  const { profileRevisionId, transition, artifacts, reason, remainingConditions } = input.decision;
+  const complete = "completion" in input;
+  const { projectId, stageId, expectedRevision } = input;
+  const { profileRevisionId, artifacts, reason, remainingConditions } = complete
+    ? input.completion
+    : input.decision;
+  const transition = complete ? { kind: "complete" as const } : input.decision.transition;
   const thesis = await confirmedThesis(db, input.projectId);
   if (!thesis.ok) return thesis;
   const project = thesis.value;
@@ -169,7 +213,11 @@ export async function applyStageTransition(
   const availability = stageAction(
     stageId,
     precedingState,
-    transition.kind === "enter" ? "not-started" : "done",
+    transition.kind === "enter"
+      ? "not-started"
+      : transition.kind === "complete"
+        ? "in-progress"
+        : "done",
   );
   if (availability === "workflow_unavailable") return failure("stage_unavailable");
   if (availability === "wrong_state") return failure("stage_state_changed");
@@ -182,6 +230,18 @@ export async function applyStageTransition(
   }
   if (profileRevisionId !== (await currentProfileIdentity(db, project)))
     return failure("input_changed");
+  if (complete) {
+    const review = await onboardingCompletion(db, projectId, profileRevisionId);
+    const { references } = input.completion;
+    if (
+      review.status !== "ready" ||
+      review.references.profileReviewId !== references.profileReviewId ||
+      review.references.focusId !== references.focusId ||
+      review.references.focusRevision !== references.focusRevision ||
+      !review.remainingConditions.every((condition) => remainingConditions.includes(condition))
+    )
+      return failure("input_changed");
+  }
   for (const artifact of artifacts) {
     if (!(await messageArtifactExists(db, project, artifact.id)))
       return failure("record_not_found");
@@ -209,6 +269,18 @@ export async function applyStageTransition(
       next_review_condition: transition.kind === "reopen" ? transition.nextReviewCondition : null,
     })
     .execute();
+  if (complete) {
+    await db
+      .insertInto("onboarding_completion_inputs")
+      .values({
+        decision_id: id,
+        project_id: project,
+        stage: input.stageId,
+        profile_review_id: bytes(input.completion.references.profileReviewId),
+        focus_revision: input.completion.references.focusRevision,
+      })
+      .execute();
+  }
   if (artifacts.length) {
     await db
       .insertInto("research_stage_artifacts")
@@ -234,6 +306,43 @@ export function latestEntry(db: Kysely<ResearchSchema>, project: Uint8Array) {
     .executeTakeFirst();
 }
 
+async function onboardingCompletion(
+  db: Database,
+  projectId: string,
+  profileRevisionId: string | null,
+): Promise<OnboardingCompletionReview> {
+  const reviewed = await readProfileReview(db, { projectId, reviewId: null });
+  const review = reviewed.ok ? reviewed.value.review : null;
+  if (!review || review.decision !== "confirmed" || review.profileRevisionId !== profileRevisionId)
+    return { status: "profile_review_required" };
+  const selected = await readFocus(db, { projectId, revision: null });
+  if (!selected.ok || !selected.value.focus) return { status: "feasible_focus_required" };
+  const { focus, changedFields, stageChanged, availableActions } = selected.value;
+  if (
+    stageChanged ||
+    changedFields.length > 0 ||
+    !availableActions.includes(focus.action) ||
+    focus.suggestion?.actionId === "review_profile"
+  )
+    return { status: "feasible_focus_required" };
+  return {
+    status: "ready",
+    references: {
+      profileReviewId: review.reviewId,
+      focusId: focus.focusId,
+      focusRevision: focus.revision,
+    },
+    profileRevision: review.profileRevision,
+    profileReviewSequence: review.sequence,
+    focusAction: focus.action,
+    focusSuggestion: focus.suggestion && {
+      wording: focus.suggestion.wording,
+      locale: focus.suggestion.locale,
+    },
+    remainingConditions: review.remainingConditions,
+  };
+}
+
 export async function readStage(
   db: Database,
   input: ResearchInputs["stage.read"],
@@ -245,6 +354,7 @@ export async function readStage(
   const current = await latestDecision(db, project, stageId);
   const latest = await latestEntry(db, project);
   const state = stateOf(current);
+  const profileRevisionId = await currentProfileIdentity(db, project);
   return {
     ok: true,
     value: {
@@ -253,7 +363,11 @@ export async function readStage(
       state,
       revision: current?.revision ?? 0,
       decisionId: current ? identifier(current.id) : null,
-      profileRevisionId: await currentProfileIdentity(db, project),
+      profileRevisionId,
+      completion:
+        stageId === "onboarding" && state === "in-progress"
+          ? await onboardingCompletion(db, projectId, profileRevisionId)
+          : null,
       enter: stageAction(stageId, state, "not-started"),
       reopen: stageAction(stageId, state, "done"),
       latestEntry: latest ? reference(latest) : null,
@@ -278,7 +392,7 @@ export async function stageReceiptResult(
   db: Database,
   operationId: string,
   id: Uint8Array,
-): Promise<StageTransitionResult> {
+): Promise<StageTransitionResult | StageCompletionResult> {
   const row = await db
     .selectFrom("research_stage_decisions")
     .selectAll()
@@ -286,8 +400,10 @@ export async function stageReceiptResult(
     .where("operation_id", "=", operationId)
     .executeTakeFirstOrThrow();
   const stageDecision = await decision(db, row);
-  if (stageDecision.kind === "complete") throw new Error("Invalid transition receipt.");
-  return { resultId: stageDecision.decisionId, stageDecision };
+  const receipt = { resultId: stageDecision.decisionId, stageDecision };
+  if (stageDecision.kind !== "complete") return { ...receipt, stageDecision };
+  if (!isStageCompletionResult(receipt)) throw new Error("Invalid completion receipt.");
+  return receipt;
 }
 
 export async function readStageReceipt(
@@ -303,10 +419,11 @@ export async function readStageReceipt(
     .where("operation_id", "=", operationId)
     .executeTakeFirst();
   if (!row) return { ok: true, value: { projectId, stageId, operationId, receipt: null } };
+  const complete = "completion" in input;
+  const payload = complete ? stageCompletionPayload(input) : stageTransitionPayload(input);
   if (
-    row.command !== "stage.transition" ||
-    Buffer.from(row.payload_sha256).toString("hex") !==
-      stageTransitionHash(stageTransitionPayload(input))
+    row.command !== (complete ? "stage.complete" : "stage.transition") ||
+    Buffer.from(row.payload_sha256).toString("hex") !== stageTransitionHash(payload)
   )
     return failure("operation_conflict");
   const receipt = await stageReceiptResult(db, operationId, row.result_id);

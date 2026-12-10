@@ -2,6 +2,11 @@ import {
   failure,
   canonicalJson,
   sameFocusStage,
+  isStageConditions,
+  isStageReason,
+  researchResultMatches,
+  type OnboardingCompletionReview,
+  type StageCompletionPayload,
   type FocusIntent,
   type FocusSnapshot,
   type FocusStageInput,
@@ -20,6 +25,8 @@ type NavigatorPort = Pick<
   FoundationPort,
   | "readResearchStage"
   | "readStageDecision"
+  | "completeResearchStage"
+  | "readStageReceipt"
   | "readResearchFocus"
   | "selectResearchFocus"
   | "readFocusReceipt"
@@ -46,12 +53,45 @@ export interface NavigatorStage {
   readonly latest: StageDecision | null;
 }
 
+type ReadyCompletion = Extract<OnboardingCompletionReview, { status: "ready" }>;
+
+export interface CompletionDraft {
+  readonly review: ReadyCompletion;
+  readonly profileRevisionId: string;
+  readonly stageRevision: number;
+  readonly reason: string;
+  readonly questions: string;
+  readonly blocked: boolean;
+  readonly pending?: { readonly operationId: string; readonly payload: StageCompletionPayload };
+}
+
+type CompletionInput = Pick<CompletionDraft, "reason" | "questions" | "blocked">;
+type CompletionNotice = FocusNotice | "invalid";
+export interface NavigatorCompletionState {
+  readonly draft?: CompletionDraft | undefined;
+  readonly saving: boolean;
+  readonly notice?: CompletionNotice | undefined;
+}
+
+export function completionMatches(
+  draft: CompletionDraft,
+  stage: StageSnapshot | undefined,
+): boolean {
+  return (
+    stage?.completion?.status === "ready" &&
+    stage.revision === draft.stageRevision &&
+    stage.profileRevisionId === draft.profileRevisionId &&
+    canonicalJson(stage.completion.references) === canonicalJson(draft.review.references)
+  );
+}
+
 export interface NavigatorState {
   readonly projectId: string | undefined;
   readonly stages: ReadonlyMap<ResearchStageId, NavigatorStage> | undefined;
   readonly reading: boolean;
   readonly readFailed: boolean;
   readonly focus?: NavigatorFocusState | undefined;
+  readonly completion?: NavigatorCompletionState | undefined;
 }
 
 /** The committed Navigator surface of the current project, for presentation consumers. */
@@ -68,6 +108,7 @@ interface Binding {
   focusRead: number;
   profileRevision: number;
   focusRevision: number;
+  profileReviewSequence: number;
   observedSuggestion: FocusSnapshot | undefined;
   /** The highest project-wide stage record order announced for this project. */
   observed: number;
@@ -95,6 +136,7 @@ const idle: NavigatorState = {
   reading: false,
   readFailed: false,
   focus: undefined,
+  completion: undefined,
 };
 
 const emptyFocus: NavigatorFocusState = { reading: false, readFailed: false, saving: false };
@@ -120,6 +162,7 @@ export class NavigatorController {
   private readonly surfaceListeners = new Set<(event: NavigatorSurfaceEvent) => void>();
 
   private readonly drafts = new Map<string, FocusDraft>();
+  private readonly completionDrafts = new Map<string, CompletionDraft>();
 
   constructor(
     private readonly port: NavigatorPort,
@@ -148,16 +191,23 @@ export class NavigatorController {
       focusRead: 0,
       profileRevision: 0,
       focusRevision: 0,
+      profileReviewSequence: 0,
       observedSuggestion: undefined,
       observed: 0,
       stale: true,
     };
     this.binding = binding;
     const draft = this.drafts.get(lease.projectId);
+    const completion = this.completionDrafts.get(lease.projectId);
     this.update({
       ...idle,
       projectId: lease.projectId,
       focus: { ...emptyFocus, draft, notice: draft?.pending ? "uncertain" : undefined },
+      completion: {
+        draft: completion,
+        saving: false,
+        notice: completion?.pending ? "uncertain" : undefined,
+      },
     });
     return () => {
       binding.abort.abort();
@@ -176,7 +226,14 @@ export class NavigatorController {
     binding.scopeVersion++;
     binding.observedSuggestion = undefined;
     const focus = this.state.focus ?? emptyFocus;
+    const completion = this.state.completion;
     this.update({
+      stages: undefined,
+      completion: {
+        ...completion,
+        saving: false,
+        notice: completion?.draft?.pending ? "uncertain" : completion?.notice,
+      },
       focus: {
         ...focus,
         saving: false,
@@ -202,13 +259,27 @@ export class NavigatorController {
     void this.load();
   }
 
-  focusChanged(projectId: string, record: "profile" | "researchFocus", revision: number): void {
+  focusChanged(
+    projectId: string,
+    record: "profile" | "profileReview" | "researchFocus",
+    revision: number,
+  ): void {
     const binding = this.binding;
     if (!this.current(binding) || binding.lease.projectId !== projectId) return;
-    const key = record === "profile" ? "profileRevision" : "focusRevision";
+    const key =
+      record === "profile"
+        ? "profileRevision"
+        : record === "profileReview"
+          ? "profileReviewSequence"
+          : "focusRevision";
     if (revision <= binding[key]) return;
     binding[key] = revision;
-    void this.refreshFocus();
+    if (record !== "profileReview") void this.refreshFocus();
+    if (
+      this.state.stages?.get("onboarding")?.snapshot.state === "in-progress" ||
+      this.state.reading
+    )
+      this.retry();
   }
 
   private updateFocus(patch: Partial<NavigatorFocusState>): void {
@@ -454,6 +525,190 @@ export class NavigatorController {
       if (current()) this.updateFocus({ notice: "uncertain" });
     } finally {
       if (current()) this.updateFocus({ saving: false });
+    }
+  }
+
+  reviewCompletion = (): void => {
+    const binding = this.binding;
+    const stage = this.state.stages?.get("onboarding")?.snapshot;
+    const previous = this.state.completion?.draft;
+    if (
+      !this.current(binding) ||
+      !binding.subscriptionId ||
+      this.state.reading ||
+      this.state.readFailed ||
+      stage?.completion?.status !== "ready" ||
+      !stage.profileRevisionId ||
+      previous?.pending
+    )
+      return;
+    this.keepCompletion(binding.lease.projectId, {
+      review: stage.completion,
+      stageRevision: stage.revision,
+      profileRevisionId: stage.profileRevisionId,
+      reason: previous?.reason ?? "",
+      questions: previous?.questions ?? "",
+      blocked: previous?.blocked ?? false,
+    });
+  };
+
+  editCompletion = (input: Partial<CompletionInput>): void => {
+    const binding = this.binding;
+    const draft = this.state.completion?.draft;
+    if (!this.current(binding) || !draft || draft.pending) return;
+    this.keepCompletion(binding.lease.projectId, { ...draft, ...input });
+  };
+
+  cancelCompletion = (): void => {
+    const binding = this.binding;
+    if (this.current(binding) && !this.state.completion?.draft?.pending)
+      this.keepCompletion(binding.lease.projectId, undefined);
+  };
+
+  confirmCompletion = (): void => {
+    const binding = this.binding;
+    const draft = this.state.completion?.draft;
+    if (
+      !this.current(binding) ||
+      !binding.subscriptionId ||
+      !draft ||
+      draft.pending ||
+      draft.blocked ||
+      this.state.reading ||
+      this.state.readFailed
+    )
+      return;
+    if (!completionMatches(draft, this.state.stages?.get("onboarding")?.snapshot)) {
+      this.keepCompletion(binding.lease.projectId, draft, "stale");
+      return;
+    }
+    const reason = draft.reason.trim();
+    const remainingConditions = [
+      ...new Set([
+        ...draft.review.remainingConditions,
+        ...draft.questions
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean),
+      ]),
+    ];
+    if (!isStageReason(reason) || !isStageConditions(remainingConditions)) {
+      this.keepCompletion(binding.lease.projectId, draft, "invalid");
+      return;
+    }
+    const projectId = binding.lease.projectId;
+    this.keepCompletion(projectId, {
+      ...draft,
+      pending: {
+        operationId: this.nextId(),
+        payload: {
+          projectId,
+          stageId: "onboarding",
+          expectedRevision: draft.stageRevision,
+          completion: {
+            profileRevisionId: draft.profileRevisionId,
+            references: draft.review.references,
+            reason,
+            remainingConditions,
+            artifacts: [],
+          },
+        },
+      },
+    });
+    void this.saveCompletion(false);
+  };
+
+  reconcileCompletion = (): void => {
+    void this.saveCompletion(true);
+  };
+
+  private keepCompletion(
+    projectId: string,
+    draft: CompletionDraft | undefined,
+    notice?: CompletionNotice,
+  ): void {
+    if (draft) this.completionDrafts.set(projectId, draft);
+    else this.completionDrafts.delete(projectId);
+    this.update({
+      completion: {
+        ...this.state.completion,
+        draft,
+        notice,
+        saving: this.state.completion?.saving ?? false,
+      },
+    });
+  }
+
+  private async saveCompletion(reconcile: boolean): Promise<void> {
+    const binding = this.binding;
+    const draft = this.state.completion?.draft;
+    if (
+      !this.current(binding) ||
+      !binding.subscriptionId ||
+      !draft?.pending ||
+      this.state.completion?.saving
+    )
+      return;
+    const { pending, ...retryDraft } = draft;
+    const version = binding.scopeVersion;
+    const current = () => this.current(binding) && binding.scopeVersion === version;
+    const request = { ...pending.payload, subscriptionId: binding.subscriptionId };
+    const { projectId } = request;
+    this.update({ completion: { draft, saving: true } });
+    try {
+      const checked = reconcile
+        ? await this.call(binding, () =>
+            this.port.readStageReceipt({ ...request, operationId: pending.operationId }),
+          )
+        : undefined;
+      if (!current()) return;
+      if (
+        checked &&
+        (!checked.ok ||
+          !researchResultMatches(
+            "stage.receipt",
+            {
+              ...request,
+              operationId: pending.operationId,
+            },
+            checked.value,
+          ))
+      ) {
+        if (!checked.ok && checked.error.code === "operation_conflict")
+          this.keepCompletion(projectId, retryDraft, "failed");
+        else this.keepCompletion(projectId, draft, "uncertain");
+        return;
+      }
+      const result = checked?.value.receipt
+        ? { ok: true as const, value: checked.value.receipt }
+        : await this.call(binding, () =>
+            this.port.completeResearchStage(pending.operationId, request),
+          );
+      if (!current()) return;
+      if (!result.ok) {
+        const code = result.error.code;
+        const stale =
+          code === "input_changed" || code === "stale_revision" || code === "stage_state_changed";
+        if (stale || definitiveSaveErrors.has(code)) {
+          this.keepCompletion(projectId, retryDraft, stale ? "stale" : "failed");
+          if (stale) {
+            this.retry();
+            void this.refreshFocus();
+          }
+        } else this.keepCompletion(projectId, draft, "uncertain");
+        return;
+      }
+      if (!researchResultMatches("stage.complete", request, result.value, pending.operationId)) {
+        this.keepCompletion(projectId, draft, "uncertain");
+        return;
+      }
+      this.keepCompletion(projectId, undefined, "saved");
+      this.retry();
+      void this.refreshFocus();
+    } catch {
+      if (current()) this.keepCompletion(projectId, draft, "uncertain");
+    } finally {
+      if (current()) this.update({ completion: { ...this.state.completion, saving: false } });
     }
   }
 

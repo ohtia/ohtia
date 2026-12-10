@@ -14,6 +14,8 @@ import {
   type FocusSnapshot,
   type FocusWrite,
   type ResearchInputs,
+  type StageCompletionResult,
+  type StageReceiptResult,
   type Outcome,
   type ProfileFields,
   type ResearchStageId,
@@ -54,6 +56,10 @@ function snapshot(
     enter: stageAction(stageId, state, "not-started"),
     reopen: stageAction(stageId, state, "done"),
     latestEntry,
+    completion:
+      state === "in-progress" && stageId === "onboarding"
+        ? { status: "profile_review_required" }
+        : null,
   };
 }
 function record(projectId: string, stageId: ResearchStageId, revision: number): StageDecision {
@@ -96,6 +102,13 @@ function stagePort(started: ResearchStageId | null = "onboarding") {
       }) => call(ok(record(projectId, stageId, revision))),
     ),
     transitionResearchStage: vi.fn(),
+    completeResearchStage: vi.fn((_operationId: string, _input: ResearchInputs["stage.complete"]) =>
+      call<StageCompletionResult>(failure("uncertain")),
+    ),
+    readStageReceipt: vi.fn(
+      ({ projectId, stageId, operationId }: ResearchInputs["stage.receipt"]) =>
+        call<StageReceiptResult>(ok({ projectId, stageId, operationId, receipt: null })),
+    ),
     readResearchFocus: vi.fn(({ projectId }: ResearchInputs["focus.read"]) =>
       call(
         ok<FocusSnapshot>({
@@ -1449,4 +1462,412 @@ it("keeps a newer linked stage warning when the matching weekly receipt arrives"
     readFailed: true,
     snapshot: { focus, stageChanged: true },
   });
+});
+
+function completionPort() {
+  const port = stagePort();
+  const profileRevisionId = "019b0000-0000-7000-8000-000000000001";
+  const profileReviewId = "019b0000-0000-7000-8000-000000000002";
+  const focusId = "019b0000-0000-7000-8000-000000000003";
+  let reviewId = profileReviewId;
+  let focusVersion = 1;
+  let completed: StageCompletionResult | undefined;
+  const replaceInputs = () => {
+    reviewId = "019b0000-0000-7000-8000-000000000004";
+    focusVersion++;
+  };
+  port.readResearchStage.mockImplementation(({ projectId, stageId }) => {
+    const current = snapshot(projectId, stageId, stageId === "onboarding" ? 1 : 0);
+    if (stageId !== "onboarding") return call(ok(current));
+    if (completed)
+      return call(
+        ok({
+          ...current,
+          state: "done",
+          revision: 2,
+          completion: null,
+          decisionId: completed.resultId,
+        }),
+      );
+    return call(
+      ok({
+        ...current,
+        profileRevisionId,
+        completion: {
+          status: "ready",
+          references: { profileReviewId: reviewId, focusId, focusRevision: focusVersion },
+          focusAction: "take_notes",
+          focusSuggestion: null,
+          profileRevision: 1,
+          profileReviewSequence: focusVersion,
+          remainingConditions: ["Confirm the committee date later."],
+        },
+      }),
+    );
+  });
+  port.readStageDecision.mockImplementation(({ projectId, stageId, revision }) =>
+    call(ok(completed?.stageDecision ?? record(projectId, stageId, revision))),
+  );
+  const save = (operationId: string, input: ResearchInputs["stage.complete"]) => {
+    const {
+      completion: { references, ...details },
+      expectedRevision,
+      projectId,
+      stageId,
+    } = input;
+    completed = {
+      resultId: "019b0000-0000-7000-8000-000000000005",
+      stageDecision: {
+        ...details,
+        references,
+        stageId,
+        expectedRevision,
+        projectId,
+        operationId,
+        decisionId: "019b0000-0000-7000-8000-000000000005",
+        revision: 2,
+        kind: "complete",
+        precedingState: "in-progress",
+        state: "done",
+        actor: "researcher",
+        observedAt: "2026-11-12T15:00:00.000Z",
+      },
+    };
+    return completed;
+  };
+  return { port, save, replaceInputs };
+}
+
+it("keeps researcher input after stale completion, then reconciles the same operation across A–B–A", async () => {
+  const { port, save, replaceInputs } = completionPort();
+  const projectId = "019b0000-0000-7000-8000-000000000006";
+  const nextId = vi
+    .fn()
+    .mockReturnValueOnce("stale-completion")
+    .mockReturnValueOnce("confirmed-completion");
+  const controller = new NavigatorController(port, nextId);
+  await act(async () => {
+    controller.attach(lease(projectId), thesis);
+    controller.setSubscription("a");
+  });
+  controller.confirmCompletion();
+  expect(port.completeResearchStage).not.toHaveBeenCalled();
+  controller.reviewCompletion();
+  controller.confirmCompletion();
+  expect(controller.snapshot().completion?.notice).toBe("invalid");
+  controller.editCompletion({
+    reason: "Prepared to take attributable notes",
+    questions: "How should I format the bibliography?",
+  });
+  controller.editCompletion({ blocked: true });
+  controller.confirmCompletion();
+  expect(port.completeResearchStage).not.toHaveBeenCalled();
+  controller.editCompletion({ blocked: false });
+  const stale = deferred<Outcome<StageCompletionResult>>();
+  port.completeResearchStage.mockReturnValueOnce({ result: stale.promise, cancel() {} });
+  controller.confirmCompletion();
+  controller.confirmCompletion();
+  expect(port.completeResearchStage).toHaveBeenCalledTimes(1);
+  replaceInputs();
+  stale.resolve(failure("input_changed"));
+  await settle();
+  expect(controller.snapshot().completion).toMatchObject({
+    draft: { reason: "Prepared to take attributable notes" },
+    notice: "stale",
+  });
+  controller.confirmCompletion();
+  expect(port.completeResearchStage).toHaveBeenCalledTimes(1);
+  controller.reviewCompletion();
+  const pending = deferred<Outcome<StageCompletionResult>>();
+  const cancel = vi.fn();
+  port.completeResearchStage.mockReturnValueOnce({ result: pending.promise, cancel });
+  controller.confirmCompletion();
+  const [operationId, sent] = port.completeResearchStage.mock.calls[1]!;
+  expect(sent.completion).toMatchObject({
+    references: { focusRevision: 2 },
+    remainingConditions: [
+      "Confirm the committee date later.",
+      "How should I format the bibliography?",
+    ],
+  });
+  await act(async () => {
+    controller.attach(lease("project-b"), thesis);
+    controller.setSubscription("b");
+    expect(controller.snapshot().completion?.draft).toBeUndefined();
+    controller.attach(lease(projectId), thesis);
+    controller.setSubscription("a-return");
+  });
+  expect(cancel).toHaveBeenCalledOnce();
+  pending.resolve(ok(save(operationId, sent)));
+  await settle();
+  expect(controller.snapshot().completion?.notice).toBe("uncertain");
+  const confirmed = save(operationId, sent);
+  port.readStageReceipt.mockReturnValueOnce(
+    call(ok({ projectId, stageId: "onboarding", operationId, receipt: confirmed })),
+  );
+  controller.reconcileCompletion();
+  await settle();
+  expect(port.readStageReceipt).toHaveBeenCalledWith({
+    ...sent,
+    subscriptionId: "a-return",
+    operationId,
+  });
+  expect(port.completeResearchStage).toHaveBeenCalledTimes(2);
+  expect(controller.snapshot().completion).toMatchObject({ draft: undefined, notice: "saved" });
+  controller.cancelCompletion();
+  expect(controller.snapshot().completion?.draft).toBeUndefined();
+});
+
+it("lets the researcher resolve an uncertain completion without changing its identity", async () => {
+  const { port, save } = completionPort();
+  const projectId = "019b0000-0000-7000-8000-000000000006";
+  const controller = new NavigatorController(port, () => "completion-retry");
+  await act(async () => {
+    controller.attach(lease(projectId), thesis);
+    controller.setSubscription("a");
+  });
+  controller.reviewCompletion();
+  controller.editCompletion({ reason: "The focus is feasible." });
+  port.completeResearchStage.mockImplementationOnce(() => {
+    throw new Error("Transient port loss");
+  });
+  controller.confirmCompletion();
+  await settle();
+  expect(controller.snapshot().completion?.notice).toBe("uncertain");
+  port.readStageReceipt.mockReturnValueOnce(call(failure("storage_failed")));
+  controller.reconcileCompletion();
+  await settle();
+  expect(controller.snapshot().completion?.notice).toBe("uncertain");
+  expect(port.completeResearchStage).toHaveBeenCalledOnce();
+  port.completeResearchStage.mockImplementationOnce((operationId, input) => {
+    const result = save(operationId, input);
+    return call(
+      ok({ ...result, stageDecision: { ...result.stageDecision, reason: "Different reason" } }),
+    );
+  });
+  controller.reconcileCompletion();
+  await settle();
+  expect(controller.snapshot().completion?.notice).toBe("uncertain");
+  expect(port.completeResearchStage.mock.calls[1]).toEqual(
+    port.completeResearchStage.mock.calls[0],
+  );
+  port.readStageReceipt.mockReturnValueOnce(call(failure("operation_conflict")));
+  controller.reconcileCompletion();
+  await settle();
+  expect(controller.snapshot().completion).toMatchObject({
+    draft: { reason: "The focus is feasible." },
+    notice: "failed",
+  });
+  port.completeResearchStage.mockReturnValueOnce(call(failure("storage_failed")));
+  controller.confirmCompletion();
+  await settle();
+  expect(controller.snapshot().completion?.draft?.pending).toBeUndefined();
+});
+
+it("offers localized and labelled Onboarding confirmation, while a blocker keeps it in progress", async () => {
+  const { port, save, replaceInputs } = completionPort();
+  const controller = new NavigatorController(port);
+  const projectId = "019b0000-0000-7000-8000-000000000006";
+  await act(async () => {
+    controller.attach(lease(projectId), thesis);
+    controller.setSubscription("a");
+  });
+  const openProfile = vi.fn();
+  const show = (stages = controller.snapshot()) =>
+    render(
+      h(
+        NavigatorView,
+        props({ completionActions: controller, stages, openProfile, locale: "ca-AD" }),
+      ),
+    );
+  await show();
+  const button = (name: string) =>
+    [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (item) => item.textContent === name,
+    )!;
+  const originalStage = controller.snapshot().stages!.get("onboarding")!.snapshot;
+  const background = deferred<Outcome<StageSnapshot>>();
+  port.readResearchStage.mockReturnValueOnce({ result: background.promise, cancel() {} });
+  const opener = button(message("ca-AD", "navigator.completion.review"));
+  await act(async () => {
+    opener.focus();
+    controller.retry();
+  });
+  await show();
+  expect(document.activeElement).toBe(opener);
+  expect(opener.getAttribute("aria-disabled")).toBe("true");
+  await act(async () => {
+    opener.click();
+  });
+  expect(controller.snapshot().completion?.draft).toBeUndefined();
+  background.resolve(ok(originalStage));
+  await settle();
+  await show();
+  await act(async () => {
+    button(message("ca-AD", "navigator.completion.review")).click();
+  });
+  await show();
+  const region = container.querySelector<HTMLFormElement>("form.navigator-completion-form")!;
+  const reason = region.querySelector("textarea")!;
+  expect(reason.labels?.[0]?.textContent).toBe(message("ca-AD", "navigator.completion.reason"));
+  expect(document.activeElement).toBe(reason);
+  expect(region.textContent).toContain("Confirm the committee date later.");
+  expect(region.textContent).toContain(message("ca-AD", "navigator.focus.action.take_notes"));
+  const blocker = region.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  await act(async () => {
+    blocker.click();
+  });
+  await show();
+  expect(
+    button(message("ca-AD", "navigator.completion.confirm")).getAttribute("aria-disabled"),
+  ).toBe("true");
+  await act(async () => {
+    button(message("ca-AD", "navigator.completion.confirm")).click();
+  });
+  expect(port.completeResearchStage).not.toHaveBeenCalled();
+  const duringCancel = deferred<Outcome<StageSnapshot>>();
+  port.readResearchStage.mockReturnValueOnce({ result: duringCancel.promise, cancel() {} });
+  await act(async () => {
+    controller.retry();
+  });
+  await show();
+  await act(async () => {
+    button(message("ca-AD", "profile.cancelEdit")).click();
+  });
+  await show();
+  expect(document.activeElement).toBe(button(message("ca-AD", "navigator.completion.review")));
+  duringCancel.resolve(ok(originalStage));
+  await settle();
+  await show();
+
+  const live = controller.snapshot();
+  const stage = live.stages!.get("onboarding")!;
+  const stagesWith = (status: "profile_review_required" | "feasible_focus_required") => ({
+    ...live,
+    stages: new Map(live.stages).set("onboarding", {
+      ...stage,
+      snapshot: { ...stage.snapshot, completion: { status } },
+    }),
+  });
+  await show(stagesWith("profile_review_required"));
+  await act(async () => {
+    button(message("ca-AD", "navigator.completion.profile")).click();
+  });
+  expect(openProfile).toHaveBeenCalledOnce();
+  await show(stagesWith("feasible_focus_required"));
+  expect(container.textContent).toContain(message("ca-AD", "navigator.completion.focus"));
+  await show();
+  await act(async () => {
+    button(message("ca-AD", "navigator.completion.review")).click();
+  });
+  await show();
+  const [reasonInput, questionsInput] = container.querySelectorAll<HTMLTextAreaElement>(
+    ".navigator-completion textarea",
+  );
+  const valueSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  await act(async () => {
+    for (const [field, value] of [
+      [reasonInput!, "A feasible local step."],
+      [questionsInput!, "When is the next review?"],
+    ] as const) {
+      valueSetter.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
+  expect(controller.snapshot().completion?.draft).toMatchObject({
+    reason: "A feasible local step.",
+    questions: "When is the next review?",
+  });
+  replaceInputs();
+  await act(async () => {
+    button(message("ca-AD", "navigator.completion.confirm")).focus();
+    controller.focusChanged(projectId, "profileReview", 2);
+  });
+  await show();
+  expect(container.textContent).toContain(message("ca-AD", "navigator.completion.stale"));
+  expect(document.activeElement).toBe(button(message("ca-AD", "navigator.completion.refresh")));
+  await act(async () => {
+    const refresh = new MouseEvent("click", { bubbles: true, cancelable: true });
+    button(message("ca-AD", "navigator.completion.refresh")).dispatchEvent(refresh);
+    expect(refresh.defaultPrevented).toBe(true);
+  });
+  await show();
+  expect(reasonInput!.value).toBe("A feasible local step.");
+  expect(port.completeResearchStage).not.toHaveBeenCalled();
+  const pending = deferred<Outcome<StageCompletionResult>>();
+  port.completeResearchStage.mockReturnValueOnce({ result: pending.promise, cancel() {} });
+  await act(async () => {
+    button(message("ca-AD", "navigator.completion.confirm")).click();
+  });
+  await show();
+  expect(container.textContent).toContain(message("ca-AD", "navigator.completion.saving"));
+  pending.resolve(failure("uncertain"));
+  await settle();
+  await show();
+  const [operationId, input] = port.completeResearchStage.mock.calls[0]!;
+  port.readStageReceipt.mockReturnValueOnce(
+    call(
+      ok({
+        projectId,
+        stageId: "onboarding",
+        operationId,
+        receipt: save(operationId, input),
+      }),
+    ),
+  );
+  await act(async () => {
+    button(message("ca-AD", "navigator.focus.check")).click();
+  });
+  await show();
+  const status = container.querySelector(".navigator-completion [role=status]")!;
+  expect(status.textContent).toBe(message("ca-AD", "navigator.completion.saved"));
+  expect(document.activeElement).toBe(status);
+});
+
+it("returns focus to the stage heading when cancelling after another window completes Onboarding", async () => {
+  const { port, save } = completionPort();
+  const controller = new NavigatorController(port);
+  const projectId = "019b0000-0000-7000-8000-000000000006";
+  await act(async () => {
+    controller.attach(lease(projectId), thesis);
+    controller.setSubscription("a");
+  });
+  controller.reviewCompletion();
+  const draft = controller.snapshot().completion?.draft;
+  expect(draft).toBeDefined();
+  await render(
+    h(NavigatorView, props({ completionActions: controller, stages: controller.snapshot() })),
+  );
+  save("another-window", {
+    projectId,
+    subscriptionId: "b",
+    stageId: "onboarding",
+    expectedRevision: draft!.stageRevision,
+    completion: {
+      profileRevisionId: draft!.profileRevisionId,
+      references: draft!.review.references,
+      reason: "The other window reviewed this material.",
+      artifacts: [],
+      remainingConditions: draft!.review.remainingConditions,
+    },
+  });
+  await act(async () => {
+    controller.changed(projectId, 2);
+  });
+  expect(controller.snapshot().stages?.get("onboarding")?.snapshot.state).toBe("done");
+  await render(
+    h(NavigatorView, props({ completionActions: controller, stages: controller.snapshot() })),
+  );
+  const cancel = [
+    ...container.querySelectorAll<HTMLButtonElement>(".navigator-completion button"),
+  ].find((button) => button.textContent === message("en-US", "profile.cancelEdit"))!;
+  await act(async () => {
+    cancel.focus();
+    cancel.click();
+  });
+  await render(
+    h(NavigatorView, props({ completionActions: controller, stages: controller.snapshot() })),
+  );
+  expect(container.querySelector(".navigator-completion")).toBeNull();
+  expect(document.activeElement).toBe(container.querySelector(".navigator-stage h3"));
 });

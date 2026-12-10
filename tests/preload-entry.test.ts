@@ -1524,6 +1524,7 @@ it("carries persisted research through the sandbox entry and revokes scoped stre
           reply.ok &&
           reply.value.kind === "result" &&
           (reply.value.operation === "stage.transition" ||
+            reply.value.operation === "stage.complete" ||
             reply.value.operation === "manuscript.save" ||
             reply.value.operation === "focus.select")
         ) {
@@ -1880,9 +1881,32 @@ it("carries persisted research through the sandbox entry and revokes scoped stre
       subtitle: null,
       titleRevision: 2,
     });
+    const completion = {
+      ...stageScope,
+      expectedRevision: 1,
+      completion: {
+        profileRevisionId: savedProfile.resultId,
+        reason: "Local notes are feasible.",
+        artifacts: [],
+        remainingConditions: review.profileReview.remainingConditions,
+        references: {
+          profileReviewId: review.resultId,
+          focusId: writtenFocus.resultId,
+          focusRevision: writtenFocus.focus.revision,
+        },
+      },
+    } as const;
+    expect(
+      await port.completeResearchStage("invalid-completion", {
+        ...completion,
+        expectedRevision: -1,
+      }).result,
+    ).toEqual(failure("invalid_message"));
     const alternate = await expectValue(port.createProject("entry-stage-alternate-project"));
     holdScopedReplies = true;
     const late = port.transitionResearchStage(stageOperation, stageInput);
+    const completionOperation = "entry-complete-onboarding";
+    const lateCompletion = port.completeResearchStage(completionOperation, completion);
     const lateOperationId = "entry-late-draft-save";
     const lateMarkdown = markdown.replace("Independent heading", "Revised heading");
     const lateSave = port.saveManuscript(lateOperationId, {
@@ -1891,7 +1915,7 @@ it("carries persisted research through the sandbox entry and revokes scoped stre
       markdown: lateMarkdown,
     });
     await service.drain();
-    expect(heldScopedReplies.size).toBe(2);
+    expect(heldScopedReplies.size).toBe(3);
     projectScope.dispose();
     const alternateScope = port.subscribeResearch(
       { projectId: alternate.resultId, conversationId: null },
@@ -1906,6 +1930,7 @@ it("carries persisted research through the sandbox entry and revokes scoped stre
       h.ipcRenderer.emit(desktopChannels.reply, {}, held);
     expect(await late.result).toEqual(failure("uncertain"));
     expect(await lateSave.result).toEqual(failure("uncertain"));
+    expect(await lateCompletion.result).toEqual(failure("uncertain"));
     const contentSha256 = digest(lateMarkdown);
     expect(
       await expectValue(
@@ -1936,6 +1961,18 @@ it("carries persisted research through the sandbox entry and revokes scoped stre
         }),
       ),
     ).toMatchObject({ receipt: entry });
+    const renewedCompletion = { ...completion, subscriptionId: renewed.subscriptionId };
+    const reconciled = await expectValue(
+      port.readStageReceipt({ ...renewedCompletion, operationId: completionOperation }),
+    );
+    expect(reconciled.receipt?.stageDecision).toMatchObject({
+      kind: "complete",
+      state: "done",
+      references: completion.completion.references,
+    });
+    expect(
+      await expectValue(port.completeResearchStage(completionOperation, renewedCompletion)),
+    ).toEqual(reconciled.receipt);
     renewedScope.dispose();
     const started = await expectValue(
       port.startConversation("entry-start", { projectId, content: "Synthetic question" }),

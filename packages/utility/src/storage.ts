@@ -341,6 +341,11 @@ import {
   tables as focusTables,
   objects as focusObjects,
 } from "./migrations/0046_research_focus.mjs";
+import {
+  up as onboardingCompletionMigration,
+  tables as onboardingCompletionTables,
+  objects as onboardingCompletionObjects,
+} from "./migrations/0047_onboarding_completion.mjs";
 
 interface PresentationReceiptRow extends Omit<Receipt, "value"> {
   feature: PresentationFeature;
@@ -512,6 +517,7 @@ const names = [
   "0044_private_notes",
   "0045_profile_reviews",
   "0046_research_focus",
+  "0047_onboarding_completion",
 ] as const;
 const target = names.length;
 const targetName = migrationTarget();
@@ -753,6 +759,7 @@ function compatibility(db: Database.Database, artifacts: readonly Artifact[]): n
     ...(revision >= 44 ? Object.keys(privateNoteTables) : []),
     ...(revision >= 45 ? Object.keys(profileReviewTables) : []),
     ...(revision >= 46 ? Object.keys(focusTables) : []),
+    ...(revision >= 47 ? Object.keys(onboardingCompletionTables) : []),
   ].sort();
   if (JSON.stringify(tables.map((row) => row.name)) !== JSON.stringify(expected))
     throw new Error("Unexpected source schema.");
@@ -1016,6 +1023,7 @@ function compatibility(db: Database.Database, artifacts: readonly Artifact[]): n
     ...(revision >= 44 ? Object.entries(privateNoteTables) : []),
     ...(revision >= 45 ? Object.entries(profileReviewTables) : []),
     ...(revision >= 46 ? Object.entries(focusTables) : []),
+    ...(revision >= 47 ? Object.entries(onboardingCompletionTables) : []),
     ...(revision >= 27 ? Object.entries(handoffTables) : []),
     ...(revision >= 31 ? [["usage_reports", usageReports]] : []),
     ...(revision >= 34
@@ -1085,6 +1093,7 @@ function compatibility(db: Database.Database, artifacts: readonly Artifact[]): n
                 ...(revision >= 44 ? privateNoteObjects : {}),
                 ...(revision >= 45 ? profileReviewObjects : {}),
                 ...(revision >= 46 ? focusObjects : {}),
+                ...(revision >= 47 ? onboardingCompletionObjects : {}),
               }
             : researchObjects,
         ).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -1545,6 +1554,7 @@ export class DurableStore {
                 "0044_private_notes": { up: privateNoteMigration },
                 "0045_profile_reviews": { up: profileReviewMigration },
                 "0046_research_focus": { up: focusMigration },
+                "0047_onboarding_completion": { up: onboardingCompletionMigration },
               }),
           },
         });
@@ -3299,6 +3309,7 @@ export class DurableStore {
         "project.create": { event_name: "ohtia.project.created" },
         "project.rename": { event_name: "ohtia.project.renamed" },
         "stage.transition": { event_name: "ohtia.stage.transition_recorded" },
+        "stage.complete": { event_name: "ohtia.stage.completion_recorded" },
         "profile.save": { event_name: "ohtia.profile.saved" },
         "profile.review": { event_name: "ohtia.profile.review_recorded" },
         "project.open": { event_name: "ohtia.project.opened" },

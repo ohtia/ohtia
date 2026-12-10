@@ -206,8 +206,10 @@ function ApplicationContent({ bridge }: { readonly bridge: DesktopBridge }) {
         }
         if (record === "researchFocus" && id === conversation.snapshot().scope.projectId)
           navigator.focusChanged(id, record, revision);
-        if (record === "profileReview" && id === conversation.snapshot().scope.projectId)
+        if (record === "profileReview" && id === conversation.snapshot().scope.projectId) {
           profileDrafts.get(id)?.reviewChanged(revision);
+          navigator.focusChanged(id, record, revision);
+        }
         if (record === "researchStage" && id === conversation.snapshot().scope.projectId)
           navigator.changed(id, revision);
         if (record === "privateNote" && id === conversation.snapshot().scope.projectId)

@@ -570,6 +570,7 @@ const bridge: DesktopBridge = {
     readStageDecision: (input) => connection.client.port.readStageDecision(input),
     transitionResearchStage: (id, input) =>
       connection.client.port.transitionResearchStage(id, input),
+    completeResearchStage: (id, input) => connection.client.port.completeResearchStage(id, input),
     readStageReceipt: (input) => connection.client.port.readStageReceipt(input),
     readProfileReview: (input) => connection.client.port.readProfileReview(input),
     recordProfileReview: (id, input) => connection.client.port.recordProfileReview(id, input),

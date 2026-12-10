@@ -16,7 +16,11 @@ import { TextStaging } from "./research-text.js";
 import { focusHash } from "./research-focus.js";
 import { profileReviewHash } from "./profile-reviews.js";
 import { profileSaveHash } from "./thesis-profile.js";
-import { stageTransitionHash, stageTransitionPayload } from "./research-stage.js";
+import {
+  stageTransitionHash,
+  stageTransitionPayload,
+  stageCompletionPayload,
+} from "./research-stage.js";
 import { manuscriptIntentHash, manuscriptSaveIntent } from "./manuscript-revisions.js";
 import { privateNoteIntent, privateNoteIntentHash } from "./private-notes.js";
 import { fitsResearchResult } from "./research-reads.js";
@@ -363,7 +367,9 @@ export class ResearchService {
       const stagePayload =
         request.operation === "stage.transition"
           ? stageTransitionPayload(request.payload)
-          : undefined;
+          : request.operation === "stage.complete"
+            ? stageCompletionPayload(request.payload)
+            : undefined;
       const reviewPayload =
         request.operation === "profile.review"
           ? { projectId: request.payload.projectId, intent: request.payload.intent }
@@ -485,6 +491,7 @@ export class ResearchService {
           request.operation !== "profile.save" &&
           request.operation !== "profile.review" &&
           request.operation !== "stage.transition" &&
+          request.operation !== "stage.complete" &&
           request.operation !== "focus.select"
         )
           await this.provider.pump();

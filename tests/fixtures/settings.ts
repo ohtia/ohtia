@@ -67,6 +67,7 @@ export function harness() {
           enter: stageAction(stageId, "not-started", "not-started"),
           reopen: stageAction(stageId, "not-started", "done"),
           latestEntry: null,
+          completion: null,
         },
       }),
     readStageDecision: () => call(failure("record_not_found")),
