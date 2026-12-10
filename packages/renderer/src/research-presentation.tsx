@@ -706,7 +706,10 @@ export interface WeeklyAction {
   readonly done: RecordedText;
   /** Estimated time; `undefined` states that no estimate exists, never zero. */
   readonly time: string | undefined;
-  readonly open?: PresentationAction;
+  readonly session?: string | undefined;
+  readonly details?: readonly { readonly label: string; readonly value: string }[];
+  readonly open?: PresentationAction | undefined;
+  readonly artifact?: PresentationAction | undefined;
 }
 /** The Navigator shows at most five actions, each identified as an Ohtia proposal. */
 export function WeeklyActions({
@@ -733,31 +736,49 @@ export function WeeklyActions({
         <VoiceLabel identity={{ kind: "product" }} locale={locale} />
         <span>{labels.proposal}</span>
       </p>
-      <ol aria-label={label}>
-        {actions.map((action) => (
-          <li key={action.id} className="research-card" data-state="proposed">
-            <p className="research-weekly-what">
-              <Recorded value={action.what} />
-            </p>
-            <dl className="research-fields">
-              <Field label={labels.why}>
-                <Recorded value={action.why} />
-              </Field>
-              <Field label={labels.done}>
-                <Recorded value={action.done} />
-              </Field>
-              <Field label={labels.time}>
-                {action.time === undefined ? (
-                  <span data-metric="unknown">{labels.unknownTime}</span>
-                ) : (
-                  action.time
-                )}
-              </Field>
-            </dl>
-            {action.open && <Button {...action.open} />}
-          </li>
-        ))}
-      </ol>
+      {actions.length > 0 && (
+        <ol aria-label={label}>
+          {actions.map((action) => (
+            <li
+              key={action.id}
+              className="research-card"
+              data-state="proposed"
+              data-session={action.session ? "" : undefined}
+            >
+              {action.session && <p className="research-badge">{action.session}</p>}
+              <p className="research-weekly-what">
+                <Recorded value={action.what} />
+              </p>
+              <dl className="research-fields">
+                <Field label={labels.why}>
+                  <Recorded value={action.why} />
+                </Field>
+                <Field label={labels.done}>
+                  <Recorded value={action.done} />
+                </Field>
+                <Field label={labels.time}>
+                  {action.time === undefined ? (
+                    <span data-metric="unknown">{labels.unknownTime}</span>
+                  ) : (
+                    action.time
+                  )}
+                </Field>
+                {action.details?.map(({ label, value }) => (
+                  <Field key={label} label={label}>
+                    {value}
+                  </Field>
+                ))}
+              </dl>
+              {(action.artifact || action.open) && (
+                <div className="actions">
+                  {action.artifact && <Button {...action.artifact} variant="quiet" />}
+                  {action.open && <Button {...action.open} />}
+                </div>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   );
 }

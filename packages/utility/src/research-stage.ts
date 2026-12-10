@@ -224,6 +224,16 @@ export async function applyStageTransition(
   return { ok: true, value: id };
 }
 
+export function latestEntry(db: Kysely<ResearchSchema>, project: Uint8Array) {
+  return db
+    .selectFrom("research_stage_decisions")
+    .select(["id", "stage", "revision"])
+    .where("project_id", "=", project)
+    .where("kind", "in", ["enter", "reopen"])
+    .orderBy("project_order", "desc")
+    .executeTakeFirst();
+}
+
 export async function readStage(
   db: Database,
   input: ResearchInputs["stage.read"],
@@ -233,13 +243,7 @@ export async function readStage(
   if (!thesis.ok) return thesis;
   const project = thesis.value;
   const current = await latestDecision(db, project, stageId);
-  const latest = await db
-    .selectFrom("research_stage_decisions")
-    .select(["id", "stage", "revision"])
-    .where("project_id", "=", project)
-    .where("kind", "in", ["enter", "reopen"])
-    .orderBy("project_order", "desc")
-    .executeTakeFirst();
+  const latest = await latestEntry(db, project);
   const state = stateOf(current);
   return {
     ok: true,

@@ -91,3 +91,13 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+.navigator-weekly {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.navigator-weekly .research-weekly ol {
+  padding-inline: var(--space-4);
+}

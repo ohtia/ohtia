@@ -1847,8 +1847,29 @@ export function WorkspaceChrome({
                               }}
                               profile={{
                                 saved: profileState?.saved
-                                  ? { fields: profileState.saved.fields }
+                                  ? {
+                                      fields: profileState.saved.fields,
+                                      revisionId: profileState.saved.revision.revisionId,
+                                    }
                                   : profileState?.saved,
+                                reading: profileState?.reading ?? false,
+                                reviewAvailable:
+                                  !!profileState?.saved &&
+                                  !!profileState.review.snapshot &&
+                                  !profileState.review.readFailed &&
+                                  !profileState.review.loading &&
+                                  profileState.review.snapshot.currentProfileRevisionId ===
+                                    profileState.saved.revision.revisionId,
+                                reviewLoading:
+                                  !!profileState?.saved &&
+                                  !profileState.review.readFailed &&
+                                  (profileState.review.loading ||
+                                    profileState.review.snapshot?.currentProfileRevisionId !==
+                                      profileState.saved.revision.revisionId),
+                                reviewed:
+                                  !!profileState?.saved &&
+                                  profileState.review.snapshot?.review?.profileRevisionId ===
+                                    profileState.saved.revision.revisionId,
                                 readFailed: !!profileState?.readFailed,
                                 retry: () => {
                                   void profile.controller.load();

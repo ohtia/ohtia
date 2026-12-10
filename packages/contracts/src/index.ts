@@ -32,6 +32,7 @@ export * from "./canonical-json.js";
 export * from "./thesis-profile.js";
 export * from "./research-stage.js";
 export * from "./research-focus.js";
+export * from "./focus-suggestions.js";
 
 export * from "./manuscript.js";
 export * from "./private-note.js";

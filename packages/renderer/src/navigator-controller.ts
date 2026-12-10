@@ -4,6 +4,7 @@ import {
   sameFocusStage,
   type FocusIntent,
   type FocusSnapshot,
+  type FocusStageInput,
   type FoundationPort,
   type ResearchFocusAction,
   type ResearchInputs,
@@ -27,6 +28,7 @@ type NavigatorPort = Pick<
 type FocusNotice = "saved" | "stale" | "failed" | "uncertain";
 interface FocusDraft {
   readonly action: ResearchFocusAction;
+  readonly proposed?: FocusIntent;
   readonly pending?: { readonly operationId: string; readonly intent: FocusIntent };
 }
 export interface NavigatorFocusState {
@@ -66,6 +68,7 @@ interface Binding {
   focusRead: number;
   profileRevision: number;
   focusRevision: number;
+  observedSuggestion: FocusSnapshot | undefined;
   /** The highest project-wide stage record order announced for this project. */
   observed: number;
   stale: boolean;
@@ -78,6 +81,12 @@ export function navigatorSurfaceCommitted(
   state: NavigatorState,
 ): boolean {
   return selected && visible && !!state.stages && !state.readFailed;
+}
+
+export function focusStageInput(stage: StageSnapshot | undefined): FocusStageInput | null {
+  return stage?.state === "in-progress" && stage.decisionId
+    ? { stageId: stage.stageId, decisionId: stage.decisionId, revision: stage.revision }
+    : null;
 }
 
 const idle: NavigatorState = {
@@ -139,6 +148,7 @@ export class NavigatorController {
       focusRead: 0,
       profileRevision: 0,
       focusRevision: 0,
+      observedSuggestion: undefined,
       observed: 0,
       stale: true,
     };
@@ -164,6 +174,7 @@ export class NavigatorController {
     if (!this.current(binding) || binding.subscriptionId === subscriptionId) return;
     binding.subscriptionId = subscriptionId;
     binding.scopeVersion++;
+    binding.observedSuggestion = undefined;
     const focus = this.state.focus ?? emptyFocus;
     this.update({
       focus: {
@@ -225,6 +236,12 @@ export class NavigatorController {
         return;
       }
       binding.focusRevision = focus.focus?.revision ?? 0;
+      const pending = this.state.focus?.draft?.pending;
+      // The change event can precede the matching receipt for this window's own operation.
+      if (pending?.intent.suggestion && focus.focus?.operationId === pending.operationId) {
+        binding.observedSuggestion = focus;
+        return;
+      }
       this.updateFocus({ snapshot: focus });
     } catch {
       if (current()) this.updateFocus({ readFailed: true });
@@ -240,6 +257,29 @@ export class NavigatorController {
     if (action && !focus.snapshot?.availableActions.includes(action)) return;
     this.keepDraft(binding.lease.projectId, action ? { action } : undefined);
     this.updateFocus({ notice: undefined });
+  };
+
+  chooseSuggestion = (projectId: string, intent: FocusIntent): boolean => {
+    const binding = this.binding;
+    const focus = this.state.focus;
+    if (
+      !this.current(binding) ||
+      !binding.subscriptionId ||
+      binding.lease.projectId !== projectId ||
+      !focus?.snapshot ||
+      focus.draft?.pending ||
+      focus.saving ||
+      focus.reading ||
+      focus.readFailed ||
+      this.state.reading ||
+      this.state.readFailed ||
+      !intent.suggestion ||
+      !focus.snapshot.availableActions.includes(intent.action)
+    )
+      return false;
+    this.keepDraft(projectId, { action: intent.action, proposed: intent });
+    this.updateFocus({ notice: undefined });
+    return true;
   };
 
   private keepDraft(projectId: string, draft: FocusDraft | undefined): void {
@@ -267,20 +307,29 @@ export class NavigatorController {
     )
       return;
     const stage = stageId === undefined ? undefined : this.state.stages.get(stageId)?.snapshot;
-    const intent: FocusIntent = {
+    const expectedRevision = focus.snapshot.focus?.revision ?? 0;
+    const inputs = {
+      profileRevisionId: focus.snapshot.currentProfileRevisionId,
+      stage: focusStageInput(stage),
+    };
+    const proposed = focus.draft.proposed;
+    if (
+      proposed &&
+      (proposed.expectedRevision !== expectedRevision ||
+        proposed.inputs.profileRevisionId !== inputs.profileRevisionId ||
+        !sameFocusStage(proposed.inputs.stage, inputs.stage))
+    ) {
+      this.updateFocus({ notice: "stale" });
+      return;
+    }
+    const intent: FocusIntent = proposed ?? {
       action: focus.draft.action,
-      expectedRevision: focus.snapshot.focus?.revision ?? 0,
-      inputs: {
-        profileRevisionId: focus.snapshot.currentProfileRevisionId,
-        stage:
-          stage?.state === "in-progress" && stage.decisionId
-            ? { stageId: stage.stageId, decisionId: stage.decisionId, revision: stage.revision }
-            : null,
-      },
+      expectedRevision,
+      inputs,
       suggestion: null,
     };
     this.keepDraft(binding.lease.projectId, {
-      action: intent.action,
+      ...focus.draft,
       pending: { operationId: this.nextId(), intent },
     });
     void this.saveFocus(false);
@@ -292,9 +341,20 @@ export class NavigatorController {
 
   private async saveFocus(reconcile: boolean): Promise<void> {
     const binding = this.binding;
-    const pending = this.state.focus?.draft?.pending;
-    if (!this.current(binding) || !binding.subscriptionId || !pending || this.state.focus?.saving)
+    const draft = this.state.focus?.draft;
+    const pending = draft?.pending;
+    if (
+      !this.current(binding) ||
+      !binding.subscriptionId ||
+      !draft ||
+      !pending ||
+      this.state.focus?.saving
+    )
       return;
+    const retryDraft: FocusDraft = {
+      action: draft.action,
+      ...(draft.proposed && { proposed: draft.proposed }),
+    };
     const scope = { projectId: binding.lease.projectId, subscriptionId: binding.subscriptionId };
     const version = binding.scopeVersion;
     const current = () => this.current(binding) && binding.scopeVersion === version;
@@ -309,7 +369,7 @@ export class NavigatorController {
       if (!current()) return;
       if (checked && !checked.ok) {
         if (checked.error.code === "operation_conflict") {
-          this.keepDraft(scope.projectId, { action: pending.intent.action });
+          this.keepDraft(scope.projectId, retryDraft);
           this.updateFocus({ notice: "failed" });
         } else this.updateFocus({ notice: "uncertain" });
         return;
@@ -327,7 +387,7 @@ export class NavigatorController {
           return;
         }
         const stale = code === "input_changed" || code === "stale_revision";
-        this.keepDraft(scope.projectId, { action: pending.intent.action });
+        this.keepDraft(scope.projectId, retryDraft);
         this.updateFocus({ notice: stale ? "stale" : "failed" });
         if (stale) {
           void this.refreshFocus();
@@ -351,6 +411,8 @@ export class NavigatorController {
       }
       this.keepDraft(scope.projectId, undefined);
       const snapshot = this.state.focus?.snapshot;
+      const observedSuggestion = binding.observedSuggestion;
+      binding.observedSuggestion = undefined;
       const profileMatches = snapshot?.currentProfileRevisionId === focus.inputs.profileRevisionId;
       const linkedStage = focus.inputs.stage;
       const observedStage = linkedStage && this.state.stages?.get(linkedStage.stageId)?.snapshot;
@@ -359,6 +421,18 @@ export class NavigatorController {
       // A receipt proves the save. Project it only with current context and preserve any
       // warnings already derived from a snapshot of the same or a newer receipt.
       if (
+        observedSuggestion?.focus?.focusId === focus.focusId &&
+        binding.focusRevision === focus.revision
+      ) {
+        this.updateFocus({
+          snapshot: {
+            ...observedSuggestion,
+            stageChanged:
+              observedSuggestion.stageChanged ||
+              (!!observedStage && observedStage.decisionId !== linkedStage.decisionId),
+          },
+        });
+      } else if (
         snapshot &&
         profileMatches &&
         stageContextKnown &&

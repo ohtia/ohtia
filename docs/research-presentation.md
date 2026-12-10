@@ -2,8 +2,6 @@
 type: Reference
 title: Research presentation API
 description: Compose controlled research and action proposals, accessible task notices and restricted conversation Markdown without storage or provider authority.
-generated:
-  by: codex/gpt-6.1-sol
 ---
 
 # Research presentation API
@@ -38,7 +36,7 @@ Supplied research content uses `RecordedText`: its text and the language recorde
 
 `SourceRow` presents title, authorship, year, kind with its fixed icon, publication, origin, processing state, restrictions and confirmed and proposed claim counts. `ProcessingStatus` distinguishes received, processing with its phase and optional determinate progress, complete text, partial reading with omitted parts and unprocessable content with its cause; received is never presented as read. `RestrictionBadge` pairs the `lock` icon with text and optional inheritance.
 
-`WeeklyActions` labels the week's actions as Ohtia proposals and rejects more than five. Each action states what, why now and done when as recorded text in the language it was generated in, and an estimate or Unknown. `StageStatus` keeps stage name, stage state, the single current focus and a pending proposal as separate facts; more than one focus is rejected. `PaceIndicator` shows explanatory text without an agreed plan, and otherwise the plan's pace, deadline and completion.
+`WeeklyActions` labels the week's actions as Ohtia proposals and rejects more than five. Each action states what, why now and done when as recorded text in the language it was generated in, and an estimate or Unknown. The caller may mark one entry as the suggestion for this session and supply labelled objectives, prerequisites, obstacles, an artifact link and a focus selection action. `StageStatus` keeps stage name, stage state, the single current focus and a pending proposal as separate facts; more than one focus is rejected. `PaceIndicator` shows explanatory text without an agreed plan, and otherwise the plan's pace, deadline and completion.
 
 `SaveStatus` distinguishes saving, saved with its version, unsaved changes with the pending local count, failure with text-safety guidance and retry, and conflict. Provider-offline text is a separate indication and does not change local saving. A newly saved version and each new conflict are announced as status, and each new failure as alert. Saving is announced through its outcome; the first snapshot, repeated identical snapshots, the saving phase and typing-driven unsaved counts are silent. Announcements never move focus. `VersionConflict` preserves the researcher's local text and offers only the consumer's comparison and recovery callbacks.
 

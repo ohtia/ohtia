@@ -18,6 +18,18 @@ export async function verifyNavigatorSpecimen(page, url, engine, output) {
       expect(await page.locator("main").evaluate((node) => node.scrollWidth)).toBeLessThanOrEqual(
         320,
       );
+      const weekly = navigator.getByRole("region", { name: text("navigator.weekly.title") });
+      const proposals = weekly.getByRole("listitem");
+      await expect(proposals).toHaveCount(2);
+      await expect(proposals.first()).toContainText(text("navigator.weekly.session"));
+      await expect(proposals.first()).toContainText(text("navigator.weekly.review_profile.why"));
+      const choose = weekly.getByRole("button", {
+        name: text("navigator.weekly.choose", {
+          action: text("navigator.weekly.review_profile.what"),
+        }),
+      });
+      await choose.press("Enter");
+      await expect(page.locator("main")).toHaveAttribute("data-opened", "review_profile");
       const milestones = page.locator(".navigator-milestones li");
       await expect(milestones).toHaveCount(2);
       await expect(milestones.first()).toContainText(text("profile.datePassed"));

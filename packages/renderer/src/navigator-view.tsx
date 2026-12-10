@@ -1,8 +1,9 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode, type Ref } from "react";
 import {
   formatDate,
   message,
   researchFocusActions,
+  sameFocusStage,
   type InterfaceLocale,
   type ProfileFields,
   type ResearchFocusAction,
@@ -11,11 +12,13 @@ import {
   type WorkflowStep,
 } from "@ohtia/contracts";
 import { StageStatus, type Stage } from "./research-presentation.js";
-import type {
-  NavigatorController,
-  NavigatorFocusState,
-  NavigatorState,
+import {
+  focusStageInput,
+  type NavigatorController,
+  type NavigatorFocusState,
+  type NavigatorState,
 } from "./navigator-controller.js";
+import { NavigatorWeekly } from "./navigator-weekly.js";
 import { profileSectionIds, unanswered, type ProfileSection } from "./thesis-profile-fields.js";
 import "./thesis-profile.css";
 import "./navigator.css";
@@ -23,7 +26,12 @@ import "./navigator.css";
 /** The saved profile as the Navigator reads it; pending edits never reach it. */
 export interface NavigatorProfile {
   /** `undefined` while reading, `null` before the first save. */
-  readonly saved: { readonly fields: ProfileFields } | null | undefined;
+  readonly saved:
+    { readonly fields: ProfileFields; readonly revisionId?: string } | null | undefined;
+  readonly reading?: boolean;
+  readonly reviewAvailable?: boolean;
+  readonly reviewLoading?: boolean;
+  readonly reviewed?: boolean;
   readonly readFailed: boolean;
   readonly retry: () => void;
 }
@@ -148,7 +156,7 @@ function Schedule({
 
 type FocusActions = Pick<
   NavigatorController,
-  "chooseFocus" | "confirmFocus" | "refreshFocus" | "reconcileFocus"
+  "chooseFocus" | "chooseSuggestion" | "confirmFocus" | "refreshFocus" | "reconcileFocus"
 >;
 
 function FocusControls({
@@ -159,6 +167,9 @@ function FocusControls({
   stageName,
   linkedStageName,
   stageBusy,
+  proposalReady,
+  proposalNotice,
+  confirmRef,
 }: {
   readonly locale: InterfaceLocale;
   readonly state: NavigatorFocusState;
@@ -167,6 +178,9 @@ function FocusControls({
   readonly stageName: string | undefined;
   readonly linkedStageName: string | undefined;
   readonly stageBusy: boolean;
+  readonly proposalReady: boolean;
+  readonly proposalNotice: SimpleMessageKey | undefined;
+  readonly confirmRef: Ref<HTMLButtonElement>;
 }) {
   const id = useId();
   const text = (key: SimpleMessageKey) => message(locale, key);
@@ -176,6 +190,10 @@ function FocusControls({
   const needsReview = !!snapshot && (snapshot.changedFields.length > 0 || snapshot.stageChanged);
   const available = snapshot?.availableActions ?? [];
   const selectionAvailable = !!draft && available.includes(draft.action);
+  const proposal = draft?.proposed?.suggestion;
+  const confirmDisabled = draft?.pending
+    ? saving
+    : !selectionAvailable || reading || readFailed || stageBusy || (!!proposal && !proposalReady);
   return (
     <section className="navigator-focus" aria-labelledby={id}>
       <h3 id={id}>{text("navigator.focus.title")}</h3>
@@ -188,14 +206,16 @@ function FocusControls({
           {focus ? label(focus.action) : snapshot ? text("navigator.focus.empty") : null}
         </p>
       )}
-      <p role="status">
+      <p role="status" id={`${id}-status`}>
         {saving
           ? text("navigator.focus.saving")
-          : notice
-            ? text(`navigator.focus.notice.${notice}`)
-            : !snapshot && !readFailed
-              ? text("navigator.focus.loading")
-              : null}
+          : proposalNotice && !draft?.pending
+            ? text(proposalNotice)
+            : notice
+              ? text(`navigator.focus.notice.${notice}`)
+              : !snapshot && !readFailed
+                ? text("navigator.focus.loading")
+                : null}
       </p>
       {needsReview && (
         <div>
@@ -251,6 +271,11 @@ function FocusControls({
               {message(locale, "navigator.focus.scope", { stage: stageName })}
             </p>
           )}
+          {proposal && (
+            <p id={`${id}-proposal`}>
+              <bdi lang={proposal.locale}>{proposal.wording}</bdi>
+            </p>
+          )}
           {draft && !selectionAvailable && <p>{text("navigator.focus.activityUnavailable")}</p>}
         </div>
       )}
@@ -258,11 +283,21 @@ function FocusControls({
         <button
           type="button"
           className="primitive-button"
-          aria-disabled={
-            draft?.pending ? saving : !selectionAvailable || reading || readFailed || stageBusy
+          ref={confirmRef}
+          aria-disabled={confirmDisabled}
+          aria-describedby={
+            draft?.pending
+              ? undefined
+              : [
+                  stageName && `${id}-scope`,
+                  proposal && `${id}-proposal`,
+                  proposalNotice && `${id}-status`,
+                ]
+                  .filter(Boolean)
+                  .join(" ") || undefined
           }
-          aria-describedby={!draft?.pending && stageName ? `${id}-scope` : undefined}
           onClick={() => {
+            if (confirmDisabled) return;
             if (draft?.pending) actions.reconcileFocus();
             else actions.confirmFocus(stageId);
           }}
@@ -312,6 +347,7 @@ export function NavigatorView({
   const views = stages.stages;
   const latestEntry = views && [...views.values()][0]?.snapshot.latestEntry;
   const [chosen, choose] = useState<string>();
+  const confirmRef = useRef<HTMLButtonElement>(null);
   const selectedId = chosen ?? latestEntry?.stageId ?? steps[0]?.id;
   const selected = steps.find((step) => step.id === selectedId) ?? steps[0];
   const items: Stage[] = views
@@ -347,6 +383,49 @@ export function NavigatorView({
     !(Array.isArray(actions) && actions.length === 0);
   const fields = profile.saved?.fields;
   const questions = fields?.questions?.state === "known" ? fields.questions.items : [];
+  const focus = stages.focus;
+  const snapshot = focus?.snapshot;
+  const stage = focusStage && views?.get(focusStage.id)?.snapshot;
+  const profileRevisionId = profile.saved === null ? null : profile.saved?.revisionId;
+  const status = profile.readFailed
+    ? "profileFailed"
+    : stages.readFailed
+      ? "stageFailed"
+      : focus?.readFailed
+        ? "focusFailed"
+        : !snapshot ||
+            !views ||
+            profile.saved === undefined ||
+            profile.reading ||
+            stages.reading ||
+            focus.reading
+          ? "loading"
+          : profileRevisionId !== snapshot.currentProfileRevisionId
+            ? "refresh"
+            : undefined;
+  const proposed = focus?.draft?.proposed;
+  const proposesReview = proposed?.suggestion?.actionId === "review_profile";
+  const proposalStale =
+    !!proposed &&
+    (focus.notice === "stale" ||
+      (!status &&
+        (proposed.expectedRevision !== (snapshot?.focus?.revision ?? 0) ||
+          proposed.inputs.profileRevisionId !== profileRevisionId ||
+          !sameFocusStage(proposed.inputs.stage, focusStageInput(stage)) ||
+          (proposesReview && profile.reviewed === true))));
+  const proposalReady =
+    !status &&
+    !!proposed &&
+    !proposalStale &&
+    (!proposesReview || profile.reviewAvailable === true);
+  const proposalNotice = proposalStale
+    ? "navigator.weekly.reselect"
+    : proposesReview && !profile.reviewAvailable
+      ? profile.reviewLoading
+        ? "navigator.weekly.reviewLoading"
+        : "navigator.weekly.reviewUnavailable"
+      : undefined;
+  const projectId = stages.projectId;
   return (
     <article className="navigator" aria-labelledby={`${id}-title`}>
       <header className="navigator-header">
@@ -368,6 +447,9 @@ export function NavigatorView({
           stageName={focusStage && name(focusStage)}
           linkedStageName={linkedStage && name(linkedStage)}
           stageBusy={!views || stages.reading || stages.readFailed}
+          proposalReady={proposalReady}
+          proposalNotice={proposalNotice}
+          confirmRef={confirmRef}
         />
       )}
       <Schedule
@@ -516,6 +598,38 @@ export function NavigatorView({
           )}
         </div>
       )}
+      <NavigatorWeekly
+        locale={locale}
+        status={status}
+        retry={
+          status === "refresh"
+            ? () => {
+                profile.retry();
+                void focusActions?.refreshFocus();
+              }
+            : undefined
+        }
+        context={
+          !status && snapshot
+            ? {
+                fields: fields ?? {},
+                snapshot,
+                stage,
+                reviewAvailable: profile.reviewAvailable === true,
+                reviewLoading: profile.reviewLoading === true,
+                reviewed: profile.reviewed === true,
+              }
+            : undefined
+        }
+        choose={
+          focusActions && projectId && !focus?.saving && !focus?.draft?.pending
+            ? (intent) => {
+                if (focusActions.chooseSuggestion(projectId, intent)) confirmRef.current?.focus();
+              }
+            : undefined
+        }
+        openProfile={openProfile}
+      />
     </article>
   );
 }

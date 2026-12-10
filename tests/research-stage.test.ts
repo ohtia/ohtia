@@ -14,6 +14,7 @@ import {
   type ResearchOperation,
   type ResearchOutputs,
   failure,
+  message,
   policyId,
   researchResultMatches,
   researchStages,
@@ -601,6 +602,162 @@ async function focusSnapshot(f: Fixture, projectId: string, revision: number | n
 }
 
 describe("research focus in file-backed SQLite", () => {
+  it("checks weekly suggestion eligibility and the active stage inside the focus write", async () => {
+    const f = storageFixture();
+    await f.store.open();
+    const projectId = await confirmed(f, "weekly-scope");
+    const inputs = { profileRevisionId: null, stage: null };
+    const interest = {
+      actionId: "capture_interests",
+      locale: "en-US",
+      wording: message("en-US", "navigator.weekly.capture_interests.what"),
+      inputs,
+    } as const;
+    expect(
+      await f.store.executeResearchCommand(
+        focusChoice(projectId, "unavailable-deadline", {
+          suggestion: {
+            ...interest,
+            actionId: "clarify_deadline",
+            wording: message("en-US", "navigator.weekly.clarify_deadline.what"),
+          },
+        }),
+      ),
+    ).toEqual(failure("input_changed"));
+    const stage = value(
+      await f.store.executeResearchCommand(enter(projectId, { profileRevisionId: null })),
+    );
+    expect(
+      await f.store.executeResearchCommand(
+        focusChoice(projectId, "old-suggestion-scope", {
+          suggestion: interest,
+        }),
+      ),
+    ).toEqual(failure("input_changed"));
+    expect((await focusSnapshot(f, projectId)).focus).toBeNull();
+    const current = { ...inputs, stage: { stageId, revision: 1, decisionId: stage.resultId } };
+    const command = focusChoice(projectId, "current-weekly-action", {
+      inputs: current,
+      suggestion: { ...interest, inputs: current },
+    });
+    const saved = value(await f.store.executeResearchCommand(command));
+    expect(saved.focus?.suggestion).toEqual(command.payload.intent.suggestion);
+    const profileSave = value(await f.store.executeResearchCommand(profile(projectId, 0)));
+    expect(value(await f.store.executeResearchCommand(command))).toEqual(saved);
+    expect((await focusSnapshot(f, projectId)).focus?.suggestion).toEqual(
+      command.payload.intent.suggestion,
+    );
+
+    const latest = {
+      ...current,
+      profileRevisionId: profileSave.profileChange!.revision.revisionId,
+    };
+    const continued = {
+      actionId: "continue_current_focus",
+      locale: "en-US",
+      wording: message("en-US", "navigator.focus.action.take_notes"),
+      inputs: latest,
+    } as const;
+    expect(
+      await f.store.executeResearchCommand(
+        focusChoice(projectId, "unavailable-continuation", {
+          expectedRevision: 1,
+          action: "take_notes",
+          inputs: latest,
+          suggestion: continued,
+        }),
+      ),
+    ).toEqual(failure("input_changed"));
+    value(
+      await f.store.executeResearchCommand(
+        focusChoice(projectId, "choose-notes", {
+          expectedRevision: 1,
+          action: "take_notes",
+          inputs: latest,
+        }),
+      ),
+    );
+    const kept = value(
+      await f.store.executeResearchCommand(
+        focusChoice(projectId, "continue-notes", {
+          expectedRevision: 2,
+          action: "take_notes",
+          inputs: latest,
+          suggestion: continued,
+        }),
+      ),
+    );
+    expect(kept.focus?.suggestion).toEqual(continued);
+
+    const update = profile(projectId, 1);
+    const work = value(
+      await f.store.executeResearchCommand({
+        ...update,
+        payload: {
+          ...update.payload,
+          patch: encodeProfileContent({
+            schemaVersion: 2,
+            fields: {
+              working_point: {
+                state: "known",
+                value: "Interview notes",
+                origin: { kind: "researcher_statement" },
+              },
+            },
+          }),
+        },
+      }),
+    );
+    const reviewInputs = { ...latest, profileRevisionId: work.profileChange!.revision.revisionId };
+    const toReview = {
+      actionId: "review_profile",
+      locale: "en-US",
+      inputs: reviewInputs,
+      wording: message("en-US", "navigator.weekly.review_profile.what"),
+    } as const;
+    const reviewChoice = focusChoice(projectId, "choose-profile-review", {
+      expectedRevision: 3,
+      action: "review_existing_work",
+      inputs: reviewInputs,
+      suggestion: toReview,
+    });
+    expect(
+      await f.store.executeResearchCommand(
+        focusChoice(projectId, "wrong-catalog-wording", {
+          ...reviewChoice.payload.intent,
+          suggestion: { ...toReview, wording: "Arbitrary wording" },
+        }),
+      ),
+    ).toEqual(failure("input_changed"));
+    expect(value(await f.store.executeResearchCommand(reviewChoice)).focus?.suggestion).toEqual(
+      toReview,
+    );
+    value(
+      await f.store.executeResearchCommand({
+        command: "profile.review",
+        operationId: "finish-profile-review",
+        payload: {
+          projectId,
+          intent: {
+            profileRevisionId: reviewInputs.profileRevisionId,
+            expectedReviewId: null,
+            locale: "en-US",
+            decision: "unresolved",
+            remainingConditions: ["Check interview provenance."],
+          },
+        },
+      }),
+    );
+    expect(
+      await f.store.executeResearchCommand(
+        focusChoice(projectId, "duplicate-profile-review", {
+          ...reviewChoice.payload.intent,
+          expectedRevision: 4,
+        }),
+      ),
+    ).toEqual(failure("input_changed"));
+  });
+
   it("upgrades the previous schema, preserves independent stage state and appends choices with exact receipts", async () => {
     const f = storageFixture();
     await f.store.open();
