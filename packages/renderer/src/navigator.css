@@ -73,3 +73,21 @@
 .navigator-sections {
   gap: var(--space-1);
 }
+
+.navigator-focus,
+.navigator-focus-controls {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  min-inline-size: 0;
+}
+
+.navigator-focus-controls select {
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
+.navigator-focus p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

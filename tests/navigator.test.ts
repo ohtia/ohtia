@@ -6,9 +6,13 @@ import {
   catalogs,
   failure,
   message,
+  researchFocusActions,
   projectWorkflows,
   researchStages,
   stageAction,
+  type FocusSnapshot,
+  type FocusWrite,
+  type ResearchInputs,
   type Outcome,
   type ProfileFields,
   type ResearchStageId,
@@ -76,9 +80,8 @@ function stagePort(started: ResearchStageId | null = "onboarding") {
     ? { stageId: started, decisionId: `decision-${started}-1`, revision: 1 }
     : null;
   return {
-    readResearchStage: vi.fn(
-      ({ projectId, stageId }: { projectId: string; stageId: ResearchStageId }) =>
-        call(ok(snapshot(projectId, stageId, stageId === started ? 1 : 0, entry))),
+    readResearchStage: vi.fn(({ projectId, stageId }: ResearchInputs["stage.read"]) =>
+      call(ok(snapshot(projectId, stageId, stageId === started ? 1 : 0, entry))),
     ),
     readStageDecision: vi.fn(
       ({
@@ -92,6 +95,30 @@ function stagePort(started: ResearchStageId | null = "onboarding") {
       }) => call(ok(record(projectId, stageId, revision))),
     ),
     transitionResearchStage: vi.fn(),
+    readResearchFocus: vi.fn(({ projectId }: ResearchInputs["focus.read"]) =>
+      call(
+        ok<FocusSnapshot>({
+          projectId,
+          currentProfileRevisionId: null,
+          focus: null,
+          changedFields: [],
+          stageChanged: false,
+          availableActions: researchFocusActions,
+        }),
+      ),
+    ),
+    selectResearchFocus: vi.fn((_id: string, _input: ResearchInputs["focus.select"]) =>
+      call<FocusWrite>(failure("uncertain")),
+    ),
+    readFocusReceipt: vi.fn(({ projectId, operationId }: ResearchInputs["focus.receipt"]) =>
+      call<{ projectId: string; operationId: string; receipt: FocusWrite | null }>(
+        ok({
+          projectId,
+          operationId,
+          receipt: null,
+        }),
+      ),
+    ),
   };
 }
 const lease = (projectId: string, current = () => true) => ({ projectId, isCurrent: current });
@@ -140,10 +167,111 @@ describe("NavigatorController", () => {
     expect(port.transitionResearchStage).not.toHaveBeenCalled();
   });
 
+  it("keeps one stage read in flight while loading focus", async () => {
+    const port = stagePort();
+    const firstStage = deferred<Outcome<StageSnapshot>>();
+    const firstRecord = deferred<Outcome<StageDecision>>();
+    port.readResearchStage.mockReturnValueOnce({ result: firstStage.promise, cancel() {} });
+    port.readStageDecision.mockReturnValueOnce({ result: firstRecord.promise, cancel() {} });
+    const controller = new NavigatorController(port);
+    controller.attach(lease("project-a"), thesis);
+    controller.setSubscription("subscription-a");
+    await settle();
+
+    expect(port.readResearchFocus).toHaveBeenCalledOnce();
+    expect(port.readResearchStage).toHaveBeenCalledOnce();
+    expect(controller.snapshot()).toMatchObject({ reading: true, stages: undefined });
+
+    firstStage.resolve(ok(snapshot("project-a", "onboarding", 1)));
+    await settle();
+    expect(port.readStageDecision).toHaveBeenCalledOnce();
+    expect(port.readResearchStage).toHaveBeenCalledOnce();
+    expect(controller.snapshot().stages).toBeUndefined();
+
+    firstRecord.resolve(ok(record("project-a", "onboarding", 1)));
+    await settle();
+    expect(port.readResearchStage.mock.calls.map(([input]) => input.stageId)).toEqual(
+      researchStages,
+    );
+    expect(controller.snapshot().stages?.size).toBe(researchStages.length);
+  });
+
+  it("abandons the remaining stage reads when the same project gets a new subscription", async () => {
+    const port = stagePort(null);
+    const delayed = deferred<Outcome<StageSnapshot>>();
+    port.readResearchStage.mockReturnValueOnce({ result: delayed.promise, cancel() {} });
+    const controller = new NavigatorController(port);
+    controller.attach(lease("project-a"), thesis);
+    controller.setSubscription("subscription-old");
+    controller.setSubscription("subscription-new");
+    delayed.resolve(ok(snapshot("project-a", "onboarding", 1)));
+    await settle();
+
+    expect(port.readStageDecision).not.toHaveBeenCalled();
+    expect(port.readResearchStage.mock.calls.map(([input]) => input.subscriptionId)).toEqual([
+      "subscription-old",
+      ...researchStages.map(() => "subscription-new"),
+    ]);
+    expect(controller.snapshot().stages?.get("onboarding")?.snapshot.revision).toBe(0);
+  });
+
+  it("discards a stage record that arrives after its subscription changes", async () => {
+    const port = stagePort();
+    const delayed = deferred<Outcome<StageDecision>>();
+    port.readStageDecision.mockReturnValueOnce({ result: delayed.promise, cancel() {} });
+    const controller = new NavigatorController(port);
+    const committed: string[] = [];
+    controller.subscribe(() => {
+      const reason = controller.snapshot().stages?.get("onboarding")?.latest?.reason;
+      if (reason && reason !== committed.at(-1)) committed.push(reason);
+    });
+    controller.attach(lease("project-a"), thesis);
+    controller.setSubscription("subscription-old");
+    await settle();
+    expect(port.readStageDecision).toHaveBeenCalledOnce();
+    controller.setSubscription("subscription-new");
+    delayed.resolve(ok({ ...record("project-a", "onboarding", 1), reason: "Obsolete scope" }));
+    await settle();
+
+    expect(port.readResearchStage.mock.calls.map(([input]) => input.subscriptionId)).toEqual([
+      "subscription-old",
+      ...researchStages.map(() => "subscription-new"),
+    ]);
+    expect(committed).toEqual(["Start recording the thesis context."]);
+  });
+
+  it("finishes a queued refresh without publishing the superseded stage map", async () => {
+    const port = stagePort();
+    const laterStage = deferred<Outcome<StageSnapshot>>();
+    port.readResearchStage
+      .mockImplementationOnce(({ projectId, stageId }) => call(ok(snapshot(projectId, stageId))))
+      .mockReturnValueOnce({ result: laterStage.promise, cancel() {} });
+    const controller = new NavigatorController(port);
+    const committed: number[] = [];
+    controller.subscribe(() => {
+      const revision = controller.snapshot().stages?.get("onboarding")?.snapshot.revision;
+      if (revision !== undefined && revision !== committed.at(-1)) committed.push(revision);
+    });
+    controller.attach(lease("project-a"), thesis);
+    controller.setSubscription("subscription-a");
+    await settle();
+    expect(port.readResearchStage).toHaveBeenCalledTimes(2);
+    controller.retry();
+    const secondStage = port.readResearchStage.mock.calls[1]?.[0].stageId;
+    if (!secondStage) throw new Error("The second stage request did not start.");
+    laterStage.resolve(ok(snapshot("project-a", secondStage)));
+    await settle();
+
+    expect(port.readResearchStage).toHaveBeenCalledTimes(researchStages.length * 2);
+    expect(committed).toEqual([1]);
+    expect(controller.snapshot()).toMatchObject({ reading: false, readFailed: false });
+  });
+
   it("discards an old project's delayed reply after the selection changes", async () => {
     const port = stagePort(null);
     const delayed = deferred<Outcome<StageSnapshot>>();
-    port.readResearchStage.mockImplementationOnce(() => ({ result: delayed.promise, cancel() {} }));
+    const cancel = vi.fn();
+    port.readResearchStage.mockReturnValueOnce({ result: delayed.promise, cancel });
     const controller = new NavigatorController(port);
     let selectedA = true;
     const detach = controller.attach(
@@ -160,6 +288,11 @@ describe("NavigatorController", () => {
     await act(async () => {
       delayed.resolve(ok(snapshot("project-a", "onboarding", 3)));
     });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(port.readResearchStage.mock.calls.map(([input]) => input.projectId)).toEqual([
+      "project-a",
+      ...researchStages.map(() => "project-b"),
+    ]);
     const state = controller.snapshot();
     expect(state.projectId).toBe("project-b");
     expect(state.stages?.get("onboarding")?.snapshot.projectId).toBe("project-b");
@@ -553,4 +686,459 @@ describe("NavigatorView", () => {
     action.focus();
     expect(document.activeElement).toBe(action);
   });
+});
+
+it("requires explicit focus confirmation and keeps the chosen focus separate from the stage map", async () => {
+  const port = stagePort("onboarding");
+  const controller = new NavigatorController(port, () => "focus-operation");
+  const active = lease("thesis-a");
+  controller.attach(active, thesis);
+  controller.setSubscription("subscription-a");
+  await settle();
+  const draw = () =>
+    render(
+      h(
+        NavigatorView,
+        props({
+          stages: controller.snapshot(),
+          focusActions: controller,
+        }),
+      ),
+    );
+  await draw();
+  const control = container.querySelector<HTMLSelectElement>(".navigator-focus select")!;
+  expect(control.labels?.[0]?.textContent).toBe("Local activity");
+  await act(async () => {
+    control.value = "clarify_question";
+    control.dispatchEvent(new Event("change", { bubbles: true }));
+    container.querySelectorAll<HTMLButtonElement>(".research-stage-select")[2]?.click();
+  });
+  expect(port.selectResearchFocus).not.toHaveBeenCalled();
+  expect(port.transitionResearchStage).not.toHaveBeenCalled();
+  expect(container.textContent).toContain(text("navigator.laterStage"));
+  expect(container.querySelector(".navigator-focus")?.textContent).toContain(
+    message("en-US", "navigator.focus.scope", { stage: text("workflow.thesis.onboarding.name") }),
+  );
+  await draw();
+  const confirm = button(text("navigator.focus.confirm"));
+  expect(confirm?.getAttribute("aria-disabled")).toBe("false");
+  expect(
+    document.getElementById(confirm?.getAttribute("aria-describedby") ?? "")?.textContent,
+  ).toBe(
+    message("en-US", "navigator.focus.scope", { stage: text("workflow.thesis.onboarding.name") }),
+  );
+  await act(async () => {
+    confirm?.click();
+  });
+  expect(port.selectResearchFocus).toHaveBeenCalledExactlyOnceWith("focus-operation", {
+    projectId: "thesis-a",
+    subscriptionId: "subscription-a",
+    intent: {
+      expectedRevision: 0,
+      action: "clarify_question",
+      inputs: {
+        profileRevisionId: null,
+        stage: {
+          stageId: "onboarding",
+          revision: 1,
+          decisionId: "decision-onboarding-1",
+        },
+      },
+      suggestion: null,
+    },
+  });
+  await draw();
+  expect(container.textContent).toContain(text("navigator.focus.notice.uncertain"));
+  await act(async () => {
+    button(text("navigator.focus.check"))?.click();
+  });
+  expect(port.readFocusReceipt).toHaveBeenCalledOnce();
+  expect(port.selectResearchFocus.mock.calls.map(([id]) => id)).toEqual([
+    "focus-operation",
+    "focus-operation",
+  ]);
+});
+
+it("recovers only the original focus operation after switching away and back", async () => {
+  const port = stagePort(null);
+  const pending = deferred<Outcome<FocusWrite>>();
+  port.selectResearchFocus.mockImplementationOnce(() => ({ result: pending.promise, cancel() {} }));
+  const controller = new NavigatorController(port, () => "first-choice");
+  controller.attach(lease("project-a"), thesis);
+  controller.setSubscription("scope-a");
+  await settle();
+  controller.chooseFocus("take_notes");
+  controller.confirmFocus(undefined);
+  controller.attach(lease("project-b"), thesis);
+  controller.setSubscription("scope-b");
+  await settle();
+  const [operationId, request] = port.selectResearchFocus.mock.calls[0]!;
+  const focus = {
+    ...request.intent,
+    projectId: "project-a",
+    operationId,
+    focusId: "focus-a",
+    revision: 1,
+    actor: "researcher" as const,
+    observedAt: "2026-11-12T15:00:00.000Z",
+  };
+  const write = { resultId: focus.focusId, focus };
+  controller.attach(lease("project-a"), thesis);
+  controller.setSubscription("scope-a-new");
+  await settle();
+  pending.resolve(ok(write));
+  await settle();
+  expect(controller.snapshot().focus?.notice).toBe("uncertain");
+  expect(controller.snapshot().focus?.snapshot?.focus).toBeNull();
+  port.readFocusReceipt.mockReturnValueOnce(
+    call(ok({ projectId: "project-a", operationId, receipt: write })),
+  );
+  port.readResearchFocus.mockReturnValueOnce(call(failure("storage_failed")));
+  controller.reconcileFocus();
+  await settle();
+  expect(port.selectResearchFocus).toHaveBeenCalledOnce();
+  expect(port.readFocusReceipt).toHaveBeenCalledExactlyOnceWith({
+    ...request,
+    subscriptionId: "scope-a-new",
+    operationId,
+  });
+  expect(controller.snapshot().focus).toMatchObject({
+    notice: "saved",
+    readFailed: true,
+    snapshot: { focus },
+  });
+});
+
+it("keeps a deliberate focus choice through stale inputs and shows what needs review", async () => {
+  const port = stagePort("onboarding");
+  const empty = (profileId: string): FocusSnapshot => ({
+    projectId: "thesis-a",
+    currentProfileRevisionId: profileId,
+    focus: null,
+    changedFields: [],
+    stageChanged: false,
+    availableActions: researchFocusActions,
+  });
+  port.readResearchFocus.mockReturnValueOnce(call(ok(empty("first-profile"))));
+  const id = vi.fn().mockReturnValueOnce("first-focus").mockReturnValueOnce("updated-focus");
+  const controller = new NavigatorController(port, id);
+  controller.attach(lease("thesis-a"), thesis);
+  controller.setSubscription("scope");
+  await settle();
+  controller.chooseFocus("clarify_question");
+  port.selectResearchFocus.mockReturnValueOnce(call(failure("input_changed")));
+  port.readResearchFocus.mockReturnValueOnce(call(ok(empty("second-profile"))));
+  controller.confirmFocus("onboarding");
+  await settle();
+  expect(controller.snapshot().focus).toMatchObject({
+    notice: "stale",
+    draft: { action: "clarify_question" },
+    snapshot: { currentProfileRevisionId: "second-profile" },
+  });
+  const intent = {
+    expectedRevision: 0,
+    action: "clarify_question",
+    inputs: {
+      profileRevisionId: "second-profile",
+      stage: { stageId: "onboarding", decisionId: "decision-onboarding-1", revision: 1 },
+    },
+    suggestion: null,
+  } as const;
+  const chosen = {
+    ...intent,
+    projectId: "thesis-a",
+    focusId: "selected-focus",
+    revision: 1,
+    actor: "researcher" as const,
+    observedAt: "2026-11-12T15:00:00.000Z",
+    operationId: "updated-focus",
+  };
+  port.selectResearchFocus.mockReturnValueOnce(
+    call(ok({ resultId: chosen.focusId, focus: chosen })),
+  );
+  port.readResearchFocus.mockReturnValueOnce(
+    call(ok({ ...empty("second-profile"), focus: chosen })),
+  );
+  controller.confirmFocus("onboarding");
+  await settle();
+  expect(port.selectResearchFocus).toHaveBeenLastCalledWith("updated-focus", {
+    projectId: "thesis-a",
+    subscriptionId: "scope",
+    intent,
+  });
+
+  port.readResearchFocus.mockReturnValueOnce(
+    call(
+      ok({
+        ...empty("third-profile"),
+        focus: chosen,
+        changedFields: ["questions"],
+        stageChanged: true,
+      }),
+    ),
+  );
+  controller.focusChanged("thesis-a", "profile", 3);
+  await settle();
+  await render(
+    h(NavigatorView, props({ stages: controller.snapshot(), focusActions: controller })),
+  );
+  expect(container.querySelector(".navigator-focus")?.textContent).toContain(
+    text("navigator.focus.review"),
+  );
+  expect(container.querySelector(".navigator-focus li")?.textContent).toBe(
+    text("profile.field.questions"),
+  );
+  expect(container.querySelector(".research-stage-select")?.textContent).toContain(
+    text("navigator.focus.marker"),
+  );
+  expect(
+    container.querySelector<HTMLSelectElement>(
+      ".navigator-focus select option[value=write_manuscript]",
+    ),
+  ).not.toBeNull();
+});
+
+it("shows accepted suggestion wording and preserves an unavailable draft when a focus read needs retry", async () => {
+  const stage = {
+    stageId: "onboarding",
+    decisionId: "decision-onboarding-1",
+    revision: 1,
+  } as const;
+  const inputs = { profileRevisionId: "earlier-profile", stage };
+  const suggestion = {
+    actionId: "profile-next-step",
+    wording: "Relire la question retenue",
+    locale: "fr-FR",
+    inputs,
+  } as const;
+  const snapshot: FocusSnapshot = {
+    projectId: "project-a",
+    currentProfileRevisionId: "current-profile",
+    focus: {
+      expectedRevision: 0,
+      action: "clarify_question",
+      inputs,
+      suggestion,
+      projectId: "project-a",
+      focusId: "current-focus",
+      revision: 1,
+      operationId: "first-focus",
+      actor: "researcher",
+      observedAt: "2026-11-12T15:00:00.000Z",
+    },
+    changedFields: ["questions"],
+    stageChanged: false,
+    availableActions: ["capture_context", "clarify_question", "take_notes", "write_manuscript"],
+  };
+  const actions = {
+    chooseFocus: vi.fn(),
+    confirmFocus: vi.fn(),
+    refreshFocus: vi.fn(),
+    reconcileFocus: vi.fn(),
+  };
+  const failed = {
+    snapshot,
+    draft: { action: "review_existing_work" as const },
+    reading: false,
+    readFailed: true,
+    saving: false,
+  };
+  const draw = (state: typeof failed) =>
+    render(
+      h(
+        NavigatorView,
+        props({
+          stages: { ...stagesState(), focus: state },
+          focusActions: actions,
+        }),
+      ),
+    );
+  await draw(failed);
+  const wording = container.querySelector(".navigator-focus-current");
+  expect(wording?.getAttribute("lang")).toBe("fr-FR");
+  expect(wording?.textContent).toBe(suggestion.wording);
+  expect(container.textContent).toContain(text("navigator.focus.activityUnavailable"));
+  const option = container.querySelector<HTMLOptionElement>('option[value="review_existing_work"]');
+  expect(option?.disabled).toBe(true);
+  expect(button(text("navigator.focus.confirm"))?.getAttribute("aria-disabled")).toBe("true");
+  await act(async () => {
+    button(text("retry"))?.click();
+  });
+  expect(actions.refreshFocus).toHaveBeenCalledOnce();
+  expect(actions.confirmFocus).not.toHaveBeenCalled();
+  await draw({ ...failed, readFailed: false, saving: true });
+  expect(container.querySelector(".navigator-focus [role=status]")?.textContent).toBe(
+    text("navigator.focus.saving"),
+  );
+});
+
+it("keeps the operation after a receipt read failure and preserves the choice after a definite rejection", async () => {
+  const port = stagePort(null);
+  const controller = new NavigatorController(port);
+  controller.attach(lease("project-a"), thesis);
+  controller.setSubscription("scope");
+  await settle();
+  controller.focusChanged("elsewhere", "researchFocus", 2);
+  controller.focusChanged("project-a", "researchFocus", 0);
+  expect(port.readResearchFocus).toHaveBeenCalledOnce();
+  controller.chooseFocus("write_manuscript");
+  controller.confirmFocus(undefined);
+  await settle();
+  const [operationId] = port.selectResearchFocus.mock.calls[0]!;
+  expect(operationId).toMatch(/^[a-f0-9-]{36}$/u);
+  port.readFocusReceipt.mockReturnValueOnce(call(failure("storage_failed")));
+  controller.reconcileFocus();
+  await settle();
+  expect(controller.snapshot().focus).toMatchObject({
+    notice: "uncertain",
+    draft: { action: "write_manuscript", pending: { operationId } },
+  });
+  expect(port.selectResearchFocus).toHaveBeenCalledOnce();
+  port.readFocusReceipt.mockReturnValueOnce(call(failure("operation_conflict")));
+  controller.reconcileFocus();
+  await settle();
+  expect(controller.snapshot().focus).toMatchObject({
+    notice: "failed",
+    draft: { action: "write_manuscript" },
+  });
+  expect(controller.snapshot().focus?.draft?.pending).toBeUndefined();
+  port.selectResearchFocus.mockReturnValueOnce(call(failure("storage_failed")));
+  controller.confirmFocus(undefined);
+  await settle();
+  expect(port.selectResearchFocus.mock.calls[1]?.[0]).not.toBe(operationId);
+  expect(controller.snapshot().focus?.draft?.action).toBe("write_manuscript");
+  controller.chooseFocus(undefined);
+  expect(controller.snapshot().focus?.draft).toBeUndefined();
+  port.readResearchFocus.mockImplementationOnce(() => {
+    throw new Error("Synthetic port failure.");
+  });
+  await controller.refreshFocus();
+  expect(controller.snapshot().focus?.readFailed).toBe(true);
+  await controller.refreshFocus();
+  expect(controller.snapshot().focus?.readFailed).toBe(false);
+});
+
+it("preserves a known stage-review warning when reconciling a saved focus", async () => {
+  const port = stagePort("onboarding");
+  const controller = new NavigatorController(port, () => "focus-operation");
+  controller.attach(lease("project-a"), thesis);
+  controller.setSubscription("scope");
+  await settle();
+  controller.chooseFocus("clarify_question");
+  controller.confirmFocus("onboarding");
+  await settle();
+  const [operationId, request] = port.selectResearchFocus.mock.calls[0]!;
+  const focus = {
+    ...request.intent,
+    projectId: "project-a",
+    operationId,
+    focusId: "recorded-focus",
+    revision: 1,
+    actor: "researcher" as const,
+    observedAt: "2026-11-12T15:00:00.000Z",
+  };
+  port.readResearchFocus.mockReturnValueOnce(
+    call(
+      ok({
+        projectId: "project-a",
+        currentProfileRevisionId: null,
+        focus,
+        changedFields: [],
+        stageChanged: true,
+        availableActions: researchFocusActions,
+      }),
+    ),
+  );
+  controller.focusChanged("project-a", "researchFocus", 1);
+  await settle();
+  expect(controller.snapshot().focus?.snapshot?.stageChanged).toBe(true);
+  port.readFocusReceipt.mockReturnValueOnce(
+    call(
+      ok({
+        projectId: "project-a",
+        operationId,
+        receipt: { resultId: focus.focusId, focus },
+      }),
+    ),
+  );
+  port.readResearchFocus.mockReturnValueOnce(call(failure("storage_failed")));
+  controller.reconcileFocus();
+  await settle();
+  expect(controller.snapshot().focus).toMatchObject({
+    notice: "saved",
+    readFailed: true,
+    snapshot: { focus, stageChanged: true },
+  });
+  expect(port.selectResearchFocus).toHaveBeenCalledOnce();
+});
+
+it("confirms a recovered save without projecting its focus while the linked stage is unknown", async () => {
+  const port = stagePort("onboarding");
+  const controller = new NavigatorController(port, () => "uncertain-stage-focus");
+  controller.attach(lease("project-a"), thesis);
+  controller.setSubscription("scope-a");
+  await settle();
+  controller.chooseFocus("clarify_question");
+  controller.confirmFocus("onboarding");
+  await settle();
+  const [operationId, request] = port.selectResearchFocus.mock.calls[0]!;
+  const focus = {
+    ...request.intent,
+    projectId: "project-a",
+    operationId,
+    focusId: "confirmed-focus",
+    revision: 1,
+    actor: "researcher" as const,
+    observedAt: "2026-11-12T15:00:00.000Z",
+  };
+
+  controller.attach(lease("project-b"), thesis);
+  controller.setSubscription("scope-b");
+  await settle();
+  const lateStage = deferred<Outcome<StageSnapshot>>();
+  port.readResearchStage.mockImplementationOnce(() => ({ result: lateStage.promise, cancel() {} }));
+  controller.attach(lease("project-a"), thesis);
+  controller.setSubscription("scope-a-new");
+  await settle();
+  expect(controller.snapshot().reading).toBe(true);
+  expect(controller.snapshot().focus?.snapshot?.focus).toBeNull();
+  port.readFocusReceipt.mockReturnValueOnce(
+    call(
+      ok({
+        projectId: "project-a",
+        operationId,
+        receipt: { resultId: focus.focusId, focus },
+      }),
+    ),
+  );
+  port.readResearchFocus.mockReturnValueOnce(call(failure("storage_failed")));
+  controller.reconcileFocus();
+  await settle();
+
+  expect(controller.snapshot().focus).toMatchObject({
+    notice: "saved",
+    readFailed: true,
+    snapshot: { focus: null },
+  });
+  lateStage.resolve(ok(snapshot("project-a", "onboarding", 2)));
+  await settle();
+  port.readResearchFocus.mockReturnValueOnce(
+    call(
+      ok({
+        projectId: "project-a",
+        currentProfileRevisionId: null,
+        focus,
+        changedFields: [],
+        stageChanged: true,
+        availableActions: researchFocusActions,
+      }),
+    ),
+  );
+  await controller.refreshFocus();
+  expect(controller.snapshot().focus).toMatchObject({
+    notice: "saved",
+    readFailed: false,
+    snapshot: { focus, stageChanged: true },
+  });
+  expect(port.selectResearchFocus).toHaveBeenCalledOnce();
 });

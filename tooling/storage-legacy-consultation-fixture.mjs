@@ -129,7 +129,19 @@ const preferenceAttemptFields =
   attemptFields + ",usage_report_deadline_at,account_fingerprint,requested_effort,observed_effort";
 import { objects as privateNotes } from "../packages/utility/src/migrations/0044_private_notes.mjs";
 
+import { objects as profileReviews } from "../packages/utility/src/migrations/0045_profile_reviews.mjs";
+
+export const preResearchFocusSql = `
+  DROP TRIGGER research_focus_receipt;
+  DROP TABLE research_focus_revisions;
+  DELETE FROM kysely_migration WHERE name='0046_research_focus';
+  DELETE FROM ohtia_migration_artifacts WHERE name='0046_research_focus';
+  DROP TRIGGER receipts_commands;
+  ${profileReviews.receipts_commands};
+  PRAGMA user_version=45;
+`;
 export const preProfileReviewsSql = `
+  ${preResearchFocusSql}
   DROP TRIGGER profile_review_receipt;
   DROP TABLE thesis_profile_reviews;
   DROP TRIGGER receipts_commands;

@@ -1,9 +1,7 @@
 ---
 type: Specification
 title: "Data model"
-description: "Source entities, research-project relationships, and versioned project titles, thesis profiles, profile reviews, stage decisions, private notes and Markdown manuscripts in SQLite."
-generated:
-  by: codex/gpt-6.2-sol
+description: "Source entities, research-project relationships, and versioned project titles, thesis profiles, profile reviews, stage decisions, research focus, private notes and Markdown manuscripts in SQLite."
 sources:
   - id: biblatex
     resource: "https://www.ctan.org/tex-archive/macros/latex/contrib/biblatex/"
@@ -219,6 +217,14 @@ Each append-only decision stores its UUIDv7, project, stage, committed stage rev
 The first entry expects an empty stage sequence. Reopening expects the exact current stage revision and a reference to its recorded completion. Both compare the selected profile revision with the current profile inside the transaction. A reopening points to the prior completion and exposes that decision’s profile revision and artifact versions as affected outputs alongside the next-review condition. The earlier decision retains its exact evidence and coverage. Reopening records a new human decision and preserves the underlying artifacts and profile revisions. The [version-bound research review decision](adr/adr-0035-version-bound-research-review.md) governs how confirmation applies to those versions.
 
 SQLite enforces the project/stage predecessor, per-project and per-stage order, profile and artifact ownership, immutable history and matching receipt. The utility commits the decision, artifact links and receipt together. The operation identity binds the original payload without the window subscription. A replay returns the original decision, and a changed payload conflicts. The scoped port exposes the snapshot through `stage.read` and one exact revision through `stage.history`. The explicit `stage.transition` command and `stage.receipt` use the same intent. A `researchStage` subscription event carries the project-wide decision sequence after a commit.
+
+## Current research focus
+
+A confirmed thesis may have one current focus. Each explicit researcher confirmation appends an immutable research focus revision. The greatest project-local revision is current. Each record carries a UUIDv7, the chosen local activity, its predecessor revision (zero for the first choice), the exact saved profile revision or its absence, the active stage record and revision when used, and the observed researcher, time and operation ID. Independently feasible work can be chosen before any stage begins. Choosing focus leaves stage state, availability and unresolved conditions unchanged.
+
+The application accepts a choice only at the expected focus revision and with current same-project evidence references and an available local activity. Context capture and question clarification use the attributed interests, topic, question and pertinent constraints in the profile. Reviewing recorded work uses the recorded materials, work point and questions. Local notes and manuscript writing can proceed independently of profile contents. The read projection identifies changed activity inputs, including changes to attribution, and reports a changed linked stage record. Earlier confirmations retain their original scope. Focus review requires a new researcher choice.
+
+The scoped `focus.select` command may also preserve the stable action identity, exact displayed wording, interface locale and matching input revisions of an accepted suggestion. When a suggestion used a profile snapshot, changes to any field in that snapshot call for review. The command, immutable record and receipt share the transaction. Replay of the original operation returns its confirmed record, including after replacement. The scoped `focus.read` accepts the current or an exact historical revision, and `focus.receipt` reconciles the original intent. A `researchFocus` subscription event reports the project-local revision after a commit. This implements version-bound researcher direction and review under [ADR-0035](adr/adr-0035-version-bound-research-review.md) and PRIN-001, PRIN-004, PRIN-007 and PRIN-013.
 
 ## Private notes
 

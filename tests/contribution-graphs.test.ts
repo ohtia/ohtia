@@ -2118,7 +2118,7 @@ it(
         version: 1,
         operation: "plan-migration-retry",
         source: 23,
-        target: 45,
+        target: 46,
       }),
     );
     await expect(f.store.open()).rejects.toThrow(/recovery/);

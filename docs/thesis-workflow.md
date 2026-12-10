@@ -2,8 +2,6 @@
 type: Specification
 title: "Thesis workflow"
 description: "Research stages, artifacts, review milestones, and reentry paths for theses and scientific papers."
-generated:
-  by: claude-code/claude-opus-5-5
 sources:
   - id: double-diamond
     resource: "https://www.designcouncil.org.uk/resources/the-double-diamond/"
@@ -282,7 +280,7 @@ An advanced project imports existing material and records what it supports. It d
 
 The Navigator answers four guiding questions: where am I, what is resolved, what needs review and what can I do today?
 
-Stage, state and focus are distinct. Each stage has `not-started`, `in-progress` or `done`; reopening returns it to `in-progress`. A blocker is a separately explained condition with a resolution task, not a grade or an additional stage state. Ohtia proposes a stage transition, including starting and reopening, and the researcher confirms or rejects it. Creating an artifact or receiving model output never changes a stage to done automatically. The initial focus follows the most recently started/reopened stage; the researcher can choose the active work to attend to. External academic approval is a separately evidenced event.
+Stage, state and focus are distinct. Each stage has `not-started`, `in-progress` or `done`; reopening returns it to `in-progress`. A blocker is a separately explained condition with a resolution task, not a grade or an additional stage state. Ohtia proposes a stage transition, including starting and reopening, and the researcher confirms or rejects it. Creating an artifact or receiving model output never changes a stage to done automatically. The initial stage view follows the most recent entry or reopening. The researcher separately confirms the [current focus](data-model.md#current-research-focus) on feasible work, including work available before any stage starts. External academic approval is a separately evidenced event.
 
 Each stage view presents purpose, expected outputs, avenues/activities, available materials, dependencies, pending proposals and transition history. Show evaluable missing criteria and next steps only when the relevant capability can establish them. In a diamond, distinguish opening, comparison and synthesis; in an activity flow, show current activity, remaining work and exit checks. Separate work performed, output quality and contribution to the research objective. Source counts distinguish the whole library from the selected examined working set.
 

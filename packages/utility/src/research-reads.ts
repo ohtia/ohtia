@@ -81,6 +81,7 @@ import {
   readProfileReceipt,
 } from "./thesis-profile.js";
 
+import { focusRevision, readFocus, readFocusReceipt } from "./research-focus.js";
 import {
   readStage,
   readStageHistory,
@@ -752,6 +753,10 @@ export async function readResearch(
       return readPrivateNotePart(db, request.payload);
     case "privateNote.receipt":
       return readPrivateNoteReceipt(db, request.payload);
+    case "focus.read":
+      return readFocus(db, request.payload);
+    case "focus.receipt":
+      return readFocusReceipt(db, request.payload);
     case "stage.read":
       return readStage(db, request.payload);
     case "stage.history":
@@ -1092,7 +1097,15 @@ export async function researchRevisions(
         id: scope.projectId,
         revision: reviews,
       });
-    const order = await stageProjectOrder(db, bytes(scope.projectId));
+    const focus = await focusRevision(db, projectId);
+    if (focus > 0)
+      result.push({
+        kind: "changed",
+        record: "researchFocus",
+        id: scope.projectId,
+        revision: focus,
+      });
+    const order = await stageProjectOrder(db, projectId);
     if (order > 0)
       result.push({
         kind: "changed",

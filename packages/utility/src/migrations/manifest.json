@@ -178,5 +178,9 @@
   {
     "name": "0045_profile_reviews",
     "sha256": "827ac44d107374d3959daf8823afae0e46c7939dc5b7d86a768cb59dda709e27"
+  },
+  {
+    "name": "0046_research_focus",
+    "sha256": "3a42bba4b87286e8ac35d860f34f4f4cbba28724c921d479db26cc594b0cd252"
   }
 ]

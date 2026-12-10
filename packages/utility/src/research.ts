@@ -13,6 +13,7 @@ import * as crypto from "node:crypto";
 import { type Generated, type Kysely, type Selectable, sql } from "kysely";
 import {
   isUsagePauseConnection,
+  isFocusIntent,
   isProfileReviewIntent,
   canonicalJson,
   isUnicodeText,
@@ -95,6 +96,7 @@ import {
   stageTransitionHash,
   type ResearchStageSchema,
 } from "./research-stage.js";
+import { focusHash, focusWrite, selectFocus, type ResearchFocusSchema } from "./research-focus.js";
 
 import {
   applyManuscriptCommand,
@@ -125,6 +127,7 @@ export interface ResearchSchema
     AgentPreferenceSchema,
     ThesisProfileSchema,
     ProfileReviewSchema,
+    ResearchFocusSchema,
     ResearchStageSchema,
     ManuscriptSchema,
     PrivateNoteSchema {
@@ -336,6 +339,7 @@ const payloadKeys = {
   "project.rename": ["projectId", "title", "subtitle", "expectedTitleRevision"],
   "profile.save": ["projectId", "expectedRevision", "patch"],
   "profile.review": ["projectId", "intent"],
+  "focus.select": ["projectId", "intent"],
   "stage.transition": ["projectId", "stageId", "expectedRevision", "decision"],
   "manuscript.create": ["projectId", "title"],
   "manuscript.save": ["projectId", "draftId", "expectedRevisionId", "saveReason", "markdown"],
@@ -383,6 +387,15 @@ export async function applyResearchCommand(
         break;
       case "profile.save":
         hex = profileSaveHash(input.payload);
+        break;
+      case "focus.select":
+        if (
+          Object.keys(input.payload).sort().join(",") !== "intent,projectId" ||
+          !isFocusIntent(input.payload.intent) ||
+          !isEntityId(input.payload.projectId)
+        )
+          return failure("invalid_message");
+        hex = focusHash(input.payload);
         break;
       case "stage.transition":
         hex = stageTransitionHash(input.payload);
@@ -762,6 +775,12 @@ export async function applyResearchCommand(
       result = saved.value;
       break;
     }
+    case "focus.select": {
+      const recorded = await selectFocus(db, input.payload, input.operationId, now);
+      if (!recorded.ok) return recorded;
+      result = recorded.value;
+      break;
+    }
     case "stage.transition": {
       const recorded = await applyStageTransition(db, input.payload, input.operationId, now);
       if (!recorded.ok) return recorded;
@@ -1026,6 +1045,8 @@ export async function researchReceiptResult(
     return privateNoteReceiptResult(db, receipt.command, receipt.result_id);
   if (receipt.command === "manuscript.create" || receipt.command === "manuscript.save")
     return manuscriptReceiptResult(db, receipt.command, receipt.operation_id, receipt.result_id);
+  if (receipt.command === "focus.select")
+    return focusWrite(db, receipt.operation_id, receipt.result_id);
   if (receipt.command === "stage.transition")
     return stageReceiptResult(db, receipt.operation_id, receipt.result_id);
   if (receipt.command === "profile.review")

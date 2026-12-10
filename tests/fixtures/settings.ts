@@ -1,6 +1,8 @@
 import { vi } from "vitest";
 import {
   failure,
+  researchFocusActions,
+  type ResearchInputs,
   stageAction,
   staleRevision,
   type ResearchStageId,
@@ -68,6 +70,18 @@ export function harness() {
         },
       }),
     readStageDecision: () => call(failure("record_not_found")),
+    readResearchFocus: ({ projectId }: ResearchInputs["focus.read"]) =>
+      call({
+        ok: true,
+        value: {
+          projectId,
+          currentProfileRevisionId: null,
+          focus: null,
+          changedFields: [],
+          stageChanged: false,
+          availableActions: researchFocusActions,
+        },
+      }),
     // A thesis starts with no private notes; writes are not expected unless a test supplies them.
     listPrivateNotes: ({ projectId }: { projectId: string }) =>
       call({ ok: true as const, value: { projectId, notes: [], next: null, hasMore: false } }),

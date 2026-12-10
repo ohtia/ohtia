@@ -73,7 +73,7 @@ function stageDecisions(db: Database, project: Uint8Array, stage: ResearchStageI
     .where("stage", "=", stage);
 }
 
-function latestDecision(db: Database, project: Uint8Array, stage: ResearchStageId) {
+export function latestDecision(db: Database, project: Uint8Array, stage: ResearchStageId) {
   return stageDecisions(db, project, stage)
     .selectAll()
     .orderBy("revision", "desc")

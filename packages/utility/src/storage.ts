@@ -336,6 +336,11 @@ import {
   tables as profileReviewTables,
   objects as profileReviewObjects,
 } from "./migrations/0045_profile_reviews.mjs";
+import {
+  up as focusMigration,
+  tables as focusTables,
+  objects as focusObjects,
+} from "./migrations/0046_research_focus.mjs";
 
 interface PresentationReceiptRow extends Omit<Receipt, "value"> {
   feature: PresentationFeature;
@@ -506,6 +511,7 @@ const names = [
   "0043_project_subtitle",
   "0044_private_notes",
   "0045_profile_reviews",
+  "0046_research_focus",
 ] as const;
 const target = names.length;
 const targetName = migrationTarget();
@@ -746,6 +752,7 @@ function compatibility(db: Database.Database, artifacts: readonly Artifact[]): n
     ...(revision >= 41 ? Object.keys(manuscriptTables) : []),
     ...(revision >= 44 ? Object.keys(privateNoteTables) : []),
     ...(revision >= 45 ? Object.keys(profileReviewTables) : []),
+    ...(revision >= 46 ? Object.keys(focusTables) : []),
   ].sort();
   if (JSON.stringify(tables.map((row) => row.name)) !== JSON.stringify(expected))
     throw new Error("Unexpected source schema.");
@@ -1008,6 +1015,7 @@ function compatibility(db: Database.Database, artifacts: readonly Artifact[]): n
     ...(revision >= 41 ? Object.entries(manuscriptTables) : []),
     ...(revision >= 44 ? Object.entries(privateNoteTables) : []),
     ...(revision >= 45 ? Object.entries(profileReviewTables) : []),
+    ...(revision >= 46 ? Object.entries(focusTables) : []),
     ...(revision >= 27 ? Object.entries(handoffTables) : []),
     ...(revision >= 31 ? [["usage_reports", usageReports]] : []),
     ...(revision >= 34
@@ -1076,6 +1084,7 @@ function compatibility(db: Database.Database, artifacts: readonly Artifact[]): n
                 ...(revision >= 43 ? projectSubtitleObjects : {}),
                 ...(revision >= 44 ? privateNoteObjects : {}),
                 ...(revision >= 45 ? profileReviewObjects : {}),
+                ...(revision >= 46 ? focusObjects : {}),
               }
             : researchObjects,
         ).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -1535,6 +1544,7 @@ export class DurableStore {
                 "0043_project_subtitle": { up: projectSubtitleMigration },
                 "0044_private_notes": { up: privateNoteMigration },
                 "0045_profile_reviews": { up: profileReviewMigration },
+                "0046_research_focus": { up: focusMigration },
               }),
           },
         });
@@ -3330,7 +3340,8 @@ export class DurableStore {
         command.command !== "manuscript.create" &&
         command.command !== "manuscript.save" &&
         command.command !== "privateNote.create" &&
-        command.command !== "privateNote.save"
+        command.command !== "privateNote.save" &&
+        command.command !== "focus.select"
       )
         this.researchDiagnostic(events[command.command]);
     } else {
