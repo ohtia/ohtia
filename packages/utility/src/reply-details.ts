@@ -1,5 +1,6 @@
 import {
   failure,
+  onboardingGuidanceVersion,
   providerOperations,
   type Outcome,
   type ProviderOperation,
@@ -67,6 +68,11 @@ export async function readReplyDetails(
       attempt.dispatch_permitted_at !== null &&
       !["empty_reply", "max_output_reached", "refused"].includes(attempt.outcome_reason ?? ""));
   const manifest = JSON.parse(dispatched?.transfer_manifest ?? "[]") as TransferEntry[];
+  const onboarding = await db
+    .selectFrom("onboarding_guidance")
+    .select("task_id")
+    .where("task_id", "=", task.id)
+    .executeTakeFirst();
   const versionIds = manifest.flatMap((entry) =>
     entry.kind === "memory_version" ? [bytes(entry.reference)] : [],
   );
@@ -97,7 +103,8 @@ export async function readReplyDetails(
     value: {
       agentId: replyAgent(task.operation),
       operation,
-      instructionVersion: task.instruction_version,
+      instructionVersion: onboarding ? onboardingGuidanceVersion : task.instruction_version,
+      ...(onboarding ? { onboarding: true as const } : {}),
       connectionId: task.connection,
       connectionKind: account.kind,
       accountRevision: account.revision ?? null,

@@ -24,6 +24,7 @@ import {
 } from "../packages/renderer/src/project-memory-view.js";
 import { MemoryChangeLine, MemoryReviewLine } from "../packages/renderer/src/project-memory.js";
 import { ConversationView } from "../packages/renderer/src/conversation-view.js";
+import { OnboardingGuidance } from "../packages/renderer/src/onboarding-guidance.js";
 import {
   ConversationController,
   type ConversationState,
@@ -52,6 +53,7 @@ import {
   type ResearchInputs,
   type ResearchOutputs,
   type ResearchResult,
+  type OnboardingPreview,
   type PlanChangePreview,
   type PlanChangeRow,
   type PlanTaskProgress,
@@ -159,6 +161,80 @@ async function render(
 }
 
 describe("conversation presentation", () => {
+  it("previews Onboarding locally, cancels without sending, and checks the same uncertain command", async () => {
+    const preview = {
+      ...scope,
+      previewHash: "f".repeat(64),
+      connection: "chatgpt",
+      availableFields: [],
+      messages: [id(1)],
+      context: [
+        JSON.stringify({
+          facts: {},
+          profile: null,
+          review: null,
+          focus: null,
+          documentLanguage: "es-AR",
+          stage: { state: "not-started" },
+        }),
+      ],
+    } satisfies OnboardingPreview;
+    const controller = {
+      pendingOnboarding: () => undefined,
+      previewOnboarding: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          preview,
+          entries: [
+            {
+              id: id(1),
+              content: "Contexto aprobado",
+              author: "researcher" as const,
+              language: null,
+            },
+          ],
+        },
+      })),
+      confirmOnboarding: vi
+        .fn()
+        .mockResolvedValueOnce(failure("uncertain"))
+        .mockResolvedValueOnce({ ok: true, value: { resultId: id(5) } }),
+    };
+    await act(async () =>
+      root.render(h(OnboardingGuidance, { ...scope, controller, locale: "en-US" })),
+    );
+    const button = (text: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+        (candidate) => candidate.textContent?.trim() === text,
+      );
+    await act(async () => button("Ask Virgilio about Onboarding")?.click());
+    const question = document.querySelector("textarea");
+    if (!question) throw new Error("Expected a dedicated question field.");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+        question,
+        "¿Qué puedo estudiar?",
+      );
+      question.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(controller.previewOnboarding).not.toHaveBeenCalled();
+    await act(async () => button("Preview")?.click());
+    expect(document.body.textContent).toContain("Contexto aprobado");
+    expect(controller.confirmOnboarding).not.toHaveBeenCalled();
+    await act(async () => button("Cancel")?.click());
+    expect(controller.confirmOnboarding).not.toHaveBeenCalled();
+    await act(async () => button("Ask Virgilio about Onboarding")?.click());
+    expect(button("Confirm and send")).toBeUndefined();
+    await act(async () => button("Preview")?.click());
+    await act(async () => button("Confirm and send")?.click());
+    expect(controller.confirmOnboarding).toHaveBeenCalledOnce();
+    await act(async () => button("Check")?.click());
+    expect(controller.confirmOnboarding).toHaveBeenCalledTimes(2);
+    expect(controller.confirmOnboarding.mock.calls[1]).toEqual(
+      controller.confirmOnboarding.mock.calls[0],
+    );
+  });
+
   it("shows the consultation request as Markdown and retries a failed decision with the same intent", async () => {
     const proposal = {
       kind: "consultation",
@@ -346,6 +422,8 @@ function controllerHarness(start = true) {
       ok({ account_email: "researcher@example.org", last_account_email: null }),
     ),
     appendMessage: vi.fn(() => ok({ resultId: id(300) })),
+    previewOnboarding: vi.fn(),
+    confirmOnboarding: vi.fn(),
     subscribeResearch: vi.fn((_scope, receive) => {
       listener = receive;
       subscriptions++;
@@ -2557,6 +2635,46 @@ it.each([true, false])(
     }
   },
 );
+
+it("discards an Onboarding preview from a previous subscription after A to B to A", async () => {
+  const h = controllerHarness();
+  await settle();
+  const pending = deferred<Outcome<OnboardingPreview>>();
+  vi.mocked(h.port.previewOnboarding).mockReturnValueOnce({
+    result: pending.promise,
+    cancel: vi.fn(),
+  });
+  const input = {
+    ...scope,
+    question: "¿Qué tema puedo estudiar?",
+    selection: { fields: [], includeReview: false, includeFocus: false },
+  };
+  const preview = h.controller.previewOnboarding(input);
+  const selected = vi.mocked(h.port.previewOnboarding).mock.lastCall?.[0].subscriptionId;
+  expect(selected).toBeTruthy();
+  h.controller.open({ projectId: id(1001), conversationId: id(3000) });
+  await settle();
+  h.controller.open(scope);
+  await settle();
+  const response = {
+    ...scope,
+    previewHash: "f".repeat(64),
+    connection: "chatgpt",
+    availableFields: [],
+    messages: [id(1)],
+    context: [],
+  } satisfies OnboardingPreview;
+  pending.resolve({ ok: true, value: response });
+  await expect(preview).resolves.toEqual(failure("stale_generation"));
+  vi.mocked(h.port.previewOnboarding).mockReturnValueOnce(ok(response));
+  await expect(h.controller.previewOnboarding(input)).resolves.toMatchObject({
+    ok: true,
+    value: { entries: [{ id: id(1), content: "Message 1" }] },
+  });
+  expect(vi.mocked(h.port.previewOnboarding).mock.lastCall?.[0].subscriptionId).not.toBe(selected);
+  expect(h.port.confirmOnboarding).not.toHaveBeenCalled();
+  h.controller.dispose();
+});
 
 it("preserves origin drafts across project A to B to A with delayed reads", async () => {
   const h = controllerHarness();

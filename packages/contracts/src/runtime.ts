@@ -144,6 +144,7 @@ function isCheckpointProblem(value: unknown): value is CheckpointProblem {
   return checkpointProblems.some((problem) => problem === value);
 }
 export interface BootstrapSnapshot {
+  readonly onboardingGuidance?: true;
   readonly openConversation?: ResearchScope;
   readonly navigateConversation?: ResearchScope & { readonly revision: number };
   readonly restoreLastProject?: boolean;
@@ -184,6 +185,7 @@ export function decodeBootstrapSnapshot(value: unknown): BootstrapSnapshot | und
           (key) =>
             key !== "checkpoint" &&
             key !== "checkpointProblem" &&
+            key !== "onboardingGuidance" &&
             key !== "restoreLastProject" &&
             key !== "navigateConversation" &&
             key !== "serviceGeneration",
@@ -192,6 +194,7 @@ export function decodeBootstrapSnapshot(value: unknown): BootstrapSnapshot | und
         .join(","),
     ) ||
     ("restoreLastProject" in record && typeof record.restoreLastProject !== "boolean") ||
+    ("onboardingGuidance" in record && record.onboardingGuidance !== true) ||
     ("serviceGeneration" in record &&
       (record.state !== "storage_ready" || !isIdentifier(record.serviceGeneration))) ||
     ("navigateConversation" in record &&
@@ -221,6 +224,7 @@ export function decodeBootstrapSnapshot(value: unknown): BootstrapSnapshot | und
   )
     return;
   return {
+    ...(record.onboardingGuidance === true ? { onboardingGuidance: true as const } : {}),
     ...(record.navigateConversation
       ? {
           navigateConversation: record.navigateConversation as NonNullable<

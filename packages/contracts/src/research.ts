@@ -237,6 +237,9 @@ export interface ResearchPayloads {
     readonly expectedUpdatedAt: string;
   };
   readonly "message.append": { readonly conversationId: string; readonly content: string };
+  readonly "onboarding.confirm": import("./onboarding-guidance.js").OnboardingConfirmation & {
+    readonly subscriptionId: string;
+  };
 }
 export type ResearchCommandName = keyof ResearchPayloads;
 export type ResearchCommand = {
@@ -317,4 +320,5 @@ export const researchCommands = [
   "conversation.start",
   "conversation.rename",
   "message.append",
+  "onboarding.confirm",
 ] as const satisfies readonly ResearchCommandName[];

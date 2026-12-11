@@ -164,7 +164,7 @@ describe("file-backed private notes", () => {
     const saved = successful(await f.store.executeResearchCommand(edit));
     await f.store.close();
     const upgraded = f.raw();
-    expect(upgraded.pragma("user_version", { simple: true })).toBe(47);
+    expect(upgraded.pragma("user_version", { simple: true })).toBe(48);
     expect(upgraded.pragma("foreign_key_check")).toEqual([]);
     upgraded.close();
     await f.store.open();
