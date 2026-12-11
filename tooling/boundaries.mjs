@@ -141,6 +141,7 @@ export function inspectWorkspace(root) {
             "migrations/0045_profile_reviews.mjs",
             "migrations/0046_research_focus.mjs",
             "migrations/0047_onboarding_completion.mjs",
+            "migrations/0048_onboarding_guidance.mjs",
             "migrations/0015_project_setup.mjs",
             "migrations/0009_usage_limit_pauses.mjs",
             "migrations/0005_presentation_receipts.mjs",

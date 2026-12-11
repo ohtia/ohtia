@@ -466,6 +466,15 @@
       },
       "effective_model_evidence": "The implementation runtime does not expose a confirmed effective model identifier.",
       "human_linguistic_review": null
+    },
+    {
+      "scope": "onboardingGuidance.* messages for STORY-004-010 in every supported locale",
+      "producer": {
+        "agent": "codex",
+        "effective_model": null
+      },
+      "effective_model_evidence": "The implementation runtime does not expose a confirmed effective model identifier.",
+      "human_linguistic_review": null
     }
   ]
 }

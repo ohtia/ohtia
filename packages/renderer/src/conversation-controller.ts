@@ -26,6 +26,7 @@ import {
   compareTimeline,
   portLimits,
   utf8Size,
+  canonicalJson,
   type Outcome,
   type ResearchResult,
   type ResearchOutputs,
@@ -39,6 +40,10 @@ import {
   type TimelineCursor,
   type TimelineItem,
   type TextReference,
+  type OnboardingRequest,
+  type OnboardingConfirmation,
+  type OnboardingPreview,
+  type TimelineMessage,
 } from "@ohtia/contracts";
 export type ReadPlanCard = Omit<PlanSnapshot, "purpose" | "sharedContext" | "contributions"> & {
   readonly purpose: string;
@@ -189,6 +194,13 @@ export class ConversationController {
   private newRequest = 0;
   private renameAnnouncement = 0;
   private readonly renames = new Map<string, RenameState>();
+  private readonly onboardingRequests = new Map<
+    string,
+    {
+      operationId: string;
+      input: OnboardingConfirmation;
+    }
+  >();
   constructor(
     private readonly port: FoundationPort,
     readonly connections: readonly ProviderDeclaration["connection"][] = defaultProviderConnections,
@@ -1071,6 +1083,121 @@ export class ConversationController {
     }
     throw new Error("Text integrity could not be verified.");
   }
+  private onboardingScope(input: Pick<OnboardingRequest, "projectId" | "conversationId">) {
+    const { scope, researchSubscriptionId, researchScopeReady } = this.state;
+    return researchScopeReady &&
+      scope.projectId === input.projectId &&
+      scope.conversationId === input.conversationId
+      ? researchSubscriptionId
+      : undefined;
+  }
+  previewOnboarding = async (
+    input: OnboardingRequest,
+  ): Promise<
+    Outcome<{
+      preview: OnboardingPreview;
+      entries: readonly {
+        id: string;
+        content: string;
+        author: TimelineMessage["authorKind"];
+        language: string | null;
+      }[];
+    }>
+  > => {
+    const subscriptionId = this.onboardingScope(input);
+    if (!subscriptionId) return failure("stale_generation");
+    const epoch = this.epoch;
+    const result = await this.port.previewOnboarding({ ...input, subscriptionId }).result;
+    if (!this.live(epoch) || this.onboardingScope(input) !== subscriptionId)
+      return failure("stale_generation");
+    if (!result.ok) return result;
+    const entries = new Map<
+      string,
+      {
+        id: string;
+        content: string;
+        author: TimelineMessage["authorKind"];
+        language: string | null;
+      }
+    >();
+    const { messages } = result.value;
+    try {
+      for (let start = 0; start < messages.length; start += 128) {
+        let pending: readonly string[] = messages.slice(start, start + 128);
+        while (pending.length) {
+          const page = await this.port.readTimeline({
+            conversationId: input.conversationId,
+            ids: pending,
+          }).result;
+          if (!this.live(epoch) || this.onboardingScope(input) !== subscriptionId)
+            return failure("stale_generation");
+          if (!page.ok) return page;
+          if (page.value.remaining.length >= pending.length) return failure("record_not_found");
+          for (const item of page.value.items) {
+            if (item.kind !== "message" || !pending.includes(item.id)) continue;
+            const content =
+              typeof item.content === "string"
+                ? item.content
+                : await this.text(item.content, epoch);
+            if (!this.live(epoch) || this.onboardingScope(input) !== subscriptionId)
+              return failure("stale_generation");
+            entries.set(item.id, {
+              id: item.id,
+              content,
+              author: item.authorKind,
+              language: item.language,
+            });
+          }
+          pending = page.value.remaining;
+        }
+      }
+    } catch {
+      return failure("service_unavailable");
+    }
+    const ordered = messages.flatMap((id) => {
+      const entry = entries.get(id);
+      return entry ? [entry] : [];
+    });
+    return ordered.length === messages.length
+      ? { ok: true, value: { preview: result.value, entries: ordered } }
+      : failure("record_not_found");
+  };
+  pendingOnboarding = (conversationId: string) => this.onboardingRequests.get(conversationId);
+  confirmOnboarding = async (
+    operationId: string,
+    input: OnboardingConfirmation,
+  ): Promise<Outcome<ResearchResult>> => {
+    const subscriptionId = this.onboardingScope(input);
+    if (!subscriptionId) return failure("stale_generation");
+    const pending = this.onboardingRequests.get(input.conversationId);
+    if (
+      pending &&
+      (pending.operationId !== operationId || canonicalJson(pending.input) !== canonicalJson(input))
+    )
+      return failure("operation_conflict");
+    this.onboardingRequests.set(input.conversationId, { operationId, input });
+    const result = await this.port.confirmOnboarding(operationId, { ...input, subscriptionId })
+      .result;
+    if (
+      result.ok ||
+      ![
+        "uncertain",
+        "timeout",
+        "invalid_service_result",
+        "service_unavailable",
+        "stale_generation",
+        "unauthorized",
+        "cancelled",
+        "disposed",
+        "busy",
+        "duplicate_request",
+        "storage_failed",
+      ].includes(result.error.code)
+    ) {
+      this.onboardingRequests.delete(input.conversationId);
+    }
+    return result;
+  };
   private async accept(
     items: readonly TimelineItem[],
     epoch: number,

@@ -511,7 +511,7 @@ describe("Onboarding milestone completion", () => {
     prior.close();
     await f.store.open();
     const upgraded = f.raw();
-    expect(upgraded.pragma("user_version", { simple: true })).toBe(47);
+    expect(upgraded.pragma("user_version", { simple: true })).toBe(48);
     const request = complete(projectId, await completionSnapshot(f, projectId));
     upgraded.exec(
       "CREATE TRIGGER refuse_completion BEFORE INSERT ON command_receipts WHEN NEW.command='stage.complete' BEGIN SELECT RAISE(ABORT,'Synthetic receipt refusal'); END",
@@ -562,7 +562,7 @@ describe("research stage decisions in file-backed SQLite", () => {
     prior.close();
     await f.store.open();
     const upgraded = f.raw();
-    expect(upgraded.pragma("user_version", { simple: true })).toBe(47);
+    expect(upgraded.pragma("user_version", { simple: true })).toBe(48);
     upgraded.close();
     const checkpointDir = path.join(f.root, "recovery", "migrations");
     expect(

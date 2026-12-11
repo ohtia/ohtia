@@ -95,9 +95,11 @@ export function MessageComposer({
     ? message(locale, "composer.remove", { excess: count - researcherMessageLimit })
     : state.notice === "inputTooLarge"
       ? message(locale, "composer.inputTooLarge", { agent })
-      : state.notice
-        ? message(locale, `composer.${state.notice}`)
-        : "";
+      : state.notice === "replyActive"
+        ? message(locale, "handoff.reply_active")
+        : state.notice
+          ? message(locale, `composer.${state.notice}`)
+          : "";
   const danger = !over && state.notice === "failed";
   const described =
     [

@@ -242,6 +242,30 @@ export class ResearchService {
       return true;
     }
     if (
+      (request.operation === "onboarding.preview" || request.operation === "onboarding.confirm") &&
+      selected?.scope.conversationId !== request.payload.conversationId
+    ) {
+      respond(failure("unauthorized"));
+      return true;
+    }
+    if (request.operation === "onboarding.confirm") {
+      const result = await this.storage.executeResearchCommand({
+        command: request.operation,
+        operationId: request.operationId,
+        payload: request.payload,
+      });
+      respond(result, true);
+      if (result.ok) {
+        try {
+          await this.provider.pump();
+          await this.publish();
+        } catch {
+          this.providerFailure();
+        }
+      }
+      return true;
+    }
+    if (
       request.operation === "profile.stagePart" ||
       request.operation === "manuscript.stagePart" ||
       request.operation === "privateNote.stagePart"

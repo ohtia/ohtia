@@ -8,6 +8,7 @@ import { RecoveryFocusBoundary } from "./settings-notices.js";
 import { useReplyDetails, type ReplyDetailsPort } from "./reply-details.js";
 import { TaskNotice, taskNoticeContent } from "./task-notice.js";
 import { MessageComposer } from "./message-composer.js";
+import { OnboardingGuidance, OnboardingProposal } from "./onboarding-guidance.js";
 import {
   Fragment,
   useEffect,
@@ -90,6 +91,7 @@ export function ConversationView({
   onOpenConnections,
   onOpenAgents,
   sharedReplyAnnouncements = false,
+  onboardingGuidance = false,
   onOpenMemory,
   onAddMemory,
   detailsPort,
@@ -118,6 +120,9 @@ export function ConversationView({
         | "claimTaskNotice"
         | "readingPositions"
         | "revealMessage"
+        | "previewOnboarding"
+        | "confirmOnboarding"
+        | "pendingOnboarding"
       >
     >;
   readonly locale: InterfaceLocale;
@@ -126,6 +131,7 @@ export function ConversationView({
   readonly onOpenConnections?: () => void;
   readonly onOpenAgents?: (agent?: ReplyAgent) => void;
   readonly sharedReplyAnnouncements?: boolean;
+  readonly onboardingGuidance?: boolean;
   readonly onOpenMemory?: () => void;
   readonly onAddMemory?: (source: { messageId: string; researcherText?: string }) => void;
   readonly detailsPort?: ReplyDetailsPort;
@@ -601,7 +607,9 @@ export function ConversationView({
                 const connection = controller.connections?.find((c) => c.id === item.connection);
                 if (
                   !connection ||
-                  (!text && !taskNoticeContent(item, locale, connection, !!saved, undefined))
+                  (!text &&
+                    !item.onboardingAdjustment &&
+                    !taskNoticeContent(item, locale, connection, !!saved, undefined))
                 )
                   return null;
                 const announcedOnPlan =
@@ -723,6 +731,9 @@ export function ConversationView({
                       {...(onOpenConnections ? { onOpenConnections } : {})}
                       {...(onOpenAgents ? { onOpenAgents } : {})}
                     />
+                    {item.onboardingAdjustment && (
+                      <OnboardingProposal task={item} locale={locale} />
+                    )}
                   </article>
                 );
               }
@@ -849,6 +860,28 @@ export function ConversationView({
           agentId={agentId}
         />
       )}
+      {onboardingGuidance &&
+        state.project?.setupConfirmedAt &&
+        state.scope.projectId &&
+        state.scope.conversationId &&
+        state.researchScopeReady &&
+        state.researchSubscriptionId &&
+        agentId === "virgilio" &&
+        controller.previewOnboarding &&
+        controller.confirmOnboarding &&
+        controller.pendingOnboarding && (
+          <OnboardingGuidance
+            key={state.researchSubscriptionId}
+            projectId={state.scope.projectId}
+            conversationId={state.scope.conversationId}
+            locale={locale}
+            controller={{
+              previewOnboarding: controller.previewOnboarding,
+              confirmOnboarding: controller.confirmOnboarding,
+              pendingOnboarding: controller.pendingOnboarding,
+            }}
+          />
+        )}
       <p className="primitive-announcement" role="status" aria-live="polite" aria-atomic="true">
         <span key={announcement.count}>{announcement.text}</span>
       </p>

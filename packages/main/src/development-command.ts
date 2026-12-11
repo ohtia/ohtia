@@ -152,9 +152,11 @@ function describeTransfer(transfer: readonly TransferEntry[]): string {
     .map((entry) =>
       entry.kind === "instructions"
         ? `instructions ${entry.operation} v${String(entry.version)}`
-        : entry.kind === "note"
-          ? `note ${entry.note}`
-          : `${entry.kind} ${entry.reference}`,
+        : entry.kind === "onboarding_instructions"
+          ? `Onboarding instructions v${String(entry.version)}`
+          : entry.kind === "note"
+            ? `note ${entry.note}`
+            : `${entry.kind} ${entry.reference}`,
     )
     .join(", ");
 }

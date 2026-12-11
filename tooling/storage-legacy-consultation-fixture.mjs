@@ -130,8 +130,20 @@ const preferenceAttemptFields =
 import { objects as privateNotes } from "../packages/utility/src/migrations/0044_private_notes.mjs";
 
 import { objects as profileReviews } from "../packages/utility/src/migrations/0045_profile_reviews.mjs";
+import { objects as focus } from "../packages/utility/src/migrations/0046_research_focus.mjs";
 
+export const preOnboardingGuidanceSql = `
+  DROP TRIGGER onboarding_guidance_receipt;
+  DROP TABLE onboarding_guidance_adjustments;
+  DROP TABLE onboarding_guidance;
+  DROP TRIGGER receipts_commands;
+  ${focus.receipts_commands};
+  DELETE FROM kysely_migration WHERE name='0048_onboarding_guidance';
+  DELETE FROM ohtia_migration_artifacts WHERE name='0048_onboarding_guidance';
+  PRAGMA user_version=47;
+`;
 export const preOnboardingCompletionSql = `
+  ${preOnboardingGuidanceSql}
   DROP TRIGGER onboarding_completion_receipt;
   DROP TABLE onboarding_completion_inputs;
   DELETE FROM kysely_migration WHERE name='0047_onboarding_completion';
