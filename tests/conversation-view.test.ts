@@ -54,6 +54,8 @@ import {
   type ResearchOutputs,
   type ResearchResult,
   type OnboardingPreview,
+  type OnboardingRequest,
+  type ProfileField,
   type PlanChangePreview,
   type PlanChangeRow,
   type PlanTaskProgress,
@@ -139,6 +141,7 @@ async function render(
   onOpenConnections?: () => void,
   detailsPort?: import("../packages/renderer/src/reply-details.js").ReplyDetailsPort,
   onOpenAgents?: () => void,
+  onboardingGuidance?: true,
 ) {
   await act(async () =>
     root.render(
@@ -153,6 +156,7 @@ async function render(
         locale,
         ...(onOpenConnections ? { onOpenConnections } : {}),
         ...(onOpenAgents ? { onOpenAgents } : {}),
+        ...(onboardingGuidance ? { onboardingGuidance } : {}),
         ...(detailsPort ? { detailsPort } : {}),
         commands: { copyMessage: async () => true, openExternalLink: async () => true },
       }),
@@ -233,6 +237,233 @@ describe("conversation presentation", () => {
     expect(controller.confirmOnboarding.mock.calls[1]).toEqual(
       controller.confirmOnboarding.mock.calls[0],
     );
+  });
+
+  it("previews selected thesis context and keeps the question through a refused confirmation", async () => {
+    const availableFields = [
+      "topic",
+      "approach",
+      "discipline",
+    ] as const satisfies readonly ProfileField[];
+    const previewOnboarding = vi.fn(async ({ selection }: OnboardingRequest) => ({
+      ok: true as const,
+      value: {
+        preview: {
+          ...scope,
+          availableFields,
+          previewHash: "e".repeat(64),
+          connection: "chatgpt",
+          messages: [id(1)],
+          context: [
+            JSON.stringify({
+              facts: Object.fromEntries(
+                selection.fields.map((field) => [
+                  field,
+                  {
+                    state: "known",
+                    value: "Community oral histories",
+                    origin: { kind: "researcher_statement" },
+                  },
+                ]),
+              ),
+              profile: { revision: 2 },
+              documentLanguage: "es-AR",
+              stage: { state: "done", latestEntry: { stageId: "topic_problem" } },
+              review: {
+                sequence: 1,
+                ...(selection.includeReview ? { decision: "confirmed" } : {}),
+              },
+              focus: { revision: 3, ...(selection.includeFocus ? { action: "take_notes" } : {}) },
+            }),
+          ],
+        },
+        entries: [
+          { id: id(1), content: "Respuesta anterior", author: "agent" as const, language: "es-AR" },
+        ],
+      },
+    }));
+    const confirmOnboarding = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      error: {
+        code: "conversation_busy",
+        nextAction: "retry_later",
+        parameters: { reason: "reply_active" },
+      },
+    });
+    const controller = {
+      previewOnboarding,
+      confirmOnboarding,
+      pendingOnboarding: () => undefined,
+    } as unknown as ConversationController;
+    const reply = reviewTask({
+      state: "completed",
+      outcomeReason: null,
+      onboarding: true,
+      onboardingAdjustment: {
+        id: id(3),
+        attemptId: id(4),
+        profileRevisionId: null,
+        adjustment: {
+          target: "topic",
+          value: "Oral history",
+          grounds: "Approved research context",
+          unknowns: "Collection scope",
+        },
+      },
+    });
+    const current = {
+      ...state([message(1), reply]),
+      conversation: summary,
+      researchScopeReady: true,
+      researchSubscriptionId: "sub-1",
+      project: {
+        id: scope.projectId,
+        projectType: "thesis" as const,
+        title: "Synthetic thesis",
+        subtitle: null,
+        titleRevision: 1,
+        documentLanguage: "es-AR",
+        isDevelopment: false,
+        setupConfirmedAt: summary.createdAt,
+        lastOpenedAt: null,
+        createdAt: summary.createdAt,
+        updatedAt: summary.updatedAt,
+      },
+    };
+    const button = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+        (candidate) => candidate.textContent?.trim() === label,
+      );
+    const click = async (label: string) => {
+      const target = button(label);
+      if (!target) throw new Error(`Missing button: ${label}`);
+      await act(async () => target.click());
+    };
+    const toggle = async (label: string) => {
+      const target = [...container.querySelectorAll("label")].find(
+        (candidate) => candidate.textContent?.trim() === label,
+      );
+      const input = target?.querySelector<HTMLInputElement>("input");
+      if (!input) throw new Error(`Missing checkbox: ${label}`);
+      await act(async () => input.click());
+    };
+    await render(current, controller);
+    expect(button("Ask Virgilio about Onboarding")).toBeUndefined();
+    expect(container.textContent).toContain("Approved research context");
+    const rejected = reviewTask({
+      id: id(5),
+      onboarding: true,
+      state: "failed",
+      outcomeReason: "invalid_output",
+    });
+    await render(
+      { ...current, items: [message(1), rejected] },
+      controller,
+      "en-US",
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(container.textContent).toContain("Onboarding guidance is unavailable");
+    const stale = reviewTask({
+      id: id(6),
+      onboarding: true,
+      state: "blocked",
+      blockingReason: "input_changed",
+      outcomeReason: null,
+    });
+    await render(
+      { ...current, items: [message(1), stale] },
+      controller,
+      "en-US",
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(container.textContent).toContain("The approved context changed");
+    await click("Ask Virgilio about Onboarding");
+    const question = container.querySelector("textarea")!;
+    const editQuestion = (text: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+          question,
+          text,
+        );
+        question.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    await editQuestion("á".repeat(2050));
+    expect(button("Preview")?.disabled).toBe(true);
+    await editQuestion("¿Qué debería investigar?");
+    await click("Preview");
+    await toggle("Approach");
+    await toggle("Approach");
+    await toggle("Topic");
+    await toggle("Profile review");
+    await toggle("Current focus");
+    expect(button("Confirm and send")).toBeUndefined();
+    await click("Preview");
+    expect(previewOnboarding.mock.lastCall?.[0].selection).toEqual({
+      fields: ["topic"],
+      includeReview: true,
+      includeFocus: true,
+    });
+    expect(container.textContent).toContain("Community oral histories");
+    expect(container.textContent).toContain("Take notes");
+    expect(container.querySelector('[lang="es-AR"]')?.textContent).toBe("Respuesta anterior");
+    await click("Confirm and send");
+    expect(confirmOnboarding).toHaveBeenCalledOnce();
+    expect(question.value).toBe("¿Qué debería investigar?");
+    expect(container.textContent).toContain("Wait until the current reply finishes");
+    expect(button("Confirm and send")).toBeUndefined();
+  });
+
+  it("restores an uncertain Onboarding confirmation and reports unavailable preview attempts", async () => {
+    const input = {
+      ...scope,
+      question: "What can I investigate?",
+      previewHash: "f".repeat(64),
+      selection: { fields: [], includeReview: false, includeFocus: false },
+    };
+    const previewOnboarding = vi
+      .fn()
+      .mockResolvedValueOnce(failure("input_changed"))
+      .mockResolvedValueOnce(failure("input_too_large"))
+      .mockResolvedValueOnce(failure("agent_unavailable"));
+    let pending: { operationId: string; input: typeof input } | undefined = {
+      operationId: "uncertain-onboarding",
+      input,
+    };
+    const controller = {
+      pendingOnboarding: () => pending,
+      previewOnboarding,
+      confirmOnboarding: vi.fn(async () => {
+        pending = undefined;
+        return failure("input_changed");
+      }),
+    };
+    await act(async () =>
+      root.render(h(OnboardingGuidance, { ...scope, controller, locale: "en-US" })),
+    );
+    async function click(label: string) {
+      const target = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+        (candidate) => candidate.textContent?.trim() === label,
+      );
+      expect(target).toBeDefined();
+      await act(async () => target!.click());
+    }
+    await click("Ask Virgilio about Onboarding");
+    expect(container.querySelector("textarea")?.value).toBe(input.question);
+    await click("Check");
+    expect(controller.confirmOnboarding).toHaveBeenCalledWith("uncertain-onboarding", input);
+    expect(container.textContent).toContain("The approved context changed");
+    await click("Preview");
+    expect(container.textContent).toContain("The approved context changed");
+    await click("Preview");
+    expect(container.textContent).toContain("The selected facts exceed the context limit");
+    await click("Preview");
+    expect(container.textContent).toContain("Onboarding guidance is unavailable");
   });
 
   it("shows the consultation request as Markdown and retries a failed decision with the same intent", async () => {
@@ -2673,6 +2904,111 @@ it("discards an Onboarding preview from a previous subscription after A to B to 
   });
   expect(vi.mocked(h.port.previewOnboarding).mock.lastCall?.[0].subscriptionId).not.toBe(selected);
   expect(h.port.confirmOnboarding).not.toHaveBeenCalled();
+  h.controller.dispose();
+});
+
+it("loads only the preview's ordered conversation text and refuses incomplete reads", async () => {
+  const h = controllerHarness();
+  await settle();
+  const input = {
+    ...scope,
+    question: "What should I investigate?",
+    selection: { fields: [], includeReview: false, includeFocus: false },
+  };
+  const approval = {
+    ...scope,
+    previewHash: "f".repeat(64),
+    connection: "chatgpt",
+    availableFields: [],
+    messages: [id(1), id(2)],
+    context: ["{}"],
+  } satisfies OnboardingPreview;
+  const preview = vi.mocked(h.port.previewOnboarding);
+  const timeline = vi.mocked(h.port.readTimeline);
+  const scoped = () => h.controller.previewOnboarding(input);
+  const longText = "A saved message with exact parts.";
+  const reference = {
+    source: id(1),
+    parts: 1,
+    bytes: Buffer.byteLength(longText),
+    sha256: createHash("sha256").update(longText).digest("hex"),
+  };
+  const part = vi.fn(() => ok({ text: longText }));
+  h.port.readTextPart = part;
+  vi.stubGlobal("crypto", webcrypto);
+  try {
+    expect(await h.controller.previewOnboarding({ ...input, conversationId: id(1234) })).toEqual(
+      failure("stale_generation"),
+    );
+    expect(preview).not.toHaveBeenCalled();
+    preview.mockReturnValueOnce(call(failure("agent_unavailable"))).mockReturnValue(ok(approval));
+    expect(await scoped()).toEqual(failure("agent_unavailable"));
+    timeline.mockReturnValueOnce(call(failure("record_not_found")));
+    expect(await scoped()).toEqual(failure("record_not_found"));
+    timeline.mockReturnValueOnce(ok({ items: [], remaining: [id(1), id(2)] }));
+    expect(await scoped()).toEqual(failure("record_not_found"));
+    timeline.mockReturnValueOnce(ok({ items: [message(2)], remaining: [] }));
+    expect(await scoped()).toEqual(failure("record_not_found"));
+    timeline
+      .mockReturnValueOnce(ok({ items: [message(123), message(2)], remaining: [id(1)] }))
+      .mockReturnValueOnce(ok({ items: [{ ...message(1), content: reference }], remaining: [] }));
+    expect(await scoped()).toMatchObject({
+      ok: true,
+      value: {
+        preview: approval,
+        entries: [
+          { id: id(1), content: longText },
+          { id: id(2), content: "Message 2" },
+        ],
+      },
+    });
+    expect(part).toHaveBeenCalledWith({ source: reference.source, index: 1 });
+    expect(h.port.confirmOnboarding).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+    h.controller.dispose();
+  }
+});
+
+it("reconciles only the original Onboarding confirmation after a lost acknowledgement", async () => {
+  const h = controllerHarness();
+  await settle();
+  const input = {
+    ...scope,
+    question: "What can I investigate?",
+    previewHash: "f".repeat(64),
+    selection: { fields: [], includeReview: false, includeFocus: false },
+  };
+  const confirmation = vi.mocked(h.port.confirmOnboarding);
+  confirmation
+    .mockReturnValueOnce(call(failure("uncertain")))
+    .mockReturnValueOnce(ok({ resultId: id(3) }));
+  expect(await h.controller.confirmOnboarding("first", { ...input, projectId: id(999) })).toEqual(
+    failure("stale_generation"),
+  );
+  expect(await h.controller.confirmOnboarding("first", input)).toEqual(failure("uncertain"));
+  expect(h.controller.pendingOnboarding(scope.conversationId)).toEqual({
+    operationId: "first",
+    input,
+  });
+  expect(await h.controller.confirmOnboarding("other", input)).toEqual(
+    failure("operation_conflict"),
+  );
+  expect(
+    await h.controller.confirmOnboarding("first", { ...input, question: "Different question" }),
+  ).toEqual(failure("operation_conflict"));
+  expect(await h.controller.confirmOnboarding("first", input)).toEqual({
+    ok: true,
+    value: { resultId: id(3) },
+  });
+  expect(confirmation.mock.calls).toEqual([
+    ["first", { ...input, subscriptionId: "sub-1" }],
+    ["first", { ...input, subscriptionId: "sub-1" }],
+  ]);
+  expect(h.controller.pendingOnboarding(scope.conversationId)).toBeUndefined();
+  confirmation.mockReturnValueOnce(call(failure("input_changed")));
+  expect(await h.controller.confirmOnboarding("second", input)).toEqual(failure("input_changed"));
+  expect(h.controller.pendingOnboarding(scope.conversationId)).toBeUndefined();
   h.controller.dispose();
 });
 

@@ -1576,6 +1576,19 @@ it("carries persisted research through the sandbox entry and revokes scoped stre
     const projectScope = port.subscribeResearch({ projectId, conversationId: null }, stageListener);
     const { subscriptionId } = await expectValue({ result: projectScope.ready });
     const profileScope = { projectId, subscriptionId };
+    const onboarding = {
+      ...profileScope,
+      conversationId: projectId,
+      question: "What should I do next?",
+      selection: { fields: [], includeReview: false, includeFocus: false },
+    };
+    expect(await port.previewOnboarding(onboarding).result).toEqual(failure("unauthorized"));
+    expect(
+      await port.confirmOnboarding("entry-guidance", {
+        ...onboarding,
+        previewHash: "f".repeat(64),
+      }).result,
+    ).toEqual(failure("unauthorized"));
     const operationId = "entry-profile-save";
     const patch = encodeProfileContent({
       schemaVersion: 2,

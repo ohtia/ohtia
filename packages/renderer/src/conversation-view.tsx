@@ -607,7 +607,9 @@ export function ConversationView({
                 const connection = controller.connections?.find((c) => c.id === item.connection);
                 if (
                   !connection ||
-                  (!text && !taskNoticeContent(item, locale, connection, !!saved, undefined))
+                  (!text &&
+                    !item.onboardingAdjustment &&
+                    !taskNoticeContent(item, locale, connection, !!saved, undefined))
                 )
                   return null;
                 const announcedOnPlan =

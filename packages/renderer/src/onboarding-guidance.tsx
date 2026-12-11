@@ -1,4 +1,5 @@
 import {
+  canonicalJson,
   decodeProfileContent,
   defaultProviderConnections,
   isOnboardingQuestion,
@@ -330,7 +331,7 @@ function PreviewContext({
     focus: { revision: number; action?: ResearchFocusAction } | null;
   };
   const profile = decodeProfileContent(
-    JSON.stringify({ schemaVersion: profileSchemaVersion, fields: context.facts }),
+    canonicalJson({ schemaVersion: profileSchemaVersion, fields: context.facts }),
   );
   return (
     <section>
