@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { ResearchService } from "../packages/utility/src/research-service.js";
 import type { DurableProvider } from "../packages/utility/src/durable-provider.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   decodeDevelopmentReport,
   decodeText,
@@ -24,6 +24,8 @@ import {
   type ResearchOutputs,
 } from "../packages/contracts/src/index.js";
 import { memoryTool, type MemoryChange } from "../packages/utility/src/memory-tool.js";
+import { operationPolicy } from "../packages/utility/src/operations.js";
+import { TaskTransaction } from "../packages/utility/src/tasks.js";
 import { bytes, identifier } from "../packages/utility/src/research.js";
 import { proposeSetup, successful as value } from "./fixtures/project-setup.js";
 import { storageFixture } from "./fixtures/storage.js";
@@ -221,6 +223,180 @@ function memoryRequest<K extends ResearchOperation>(
 }
 
 describe("attributed project memory through durable replies", () => {
+  it("preserves the bytes of all earlier direct guidance instructions", () => {
+    const earlier = [
+      "7f6851e0bfdde7ce708b6343a4e4c42716a7a90cbba7509e26d6b29c0cdc0376",
+      "f77ae205f27e07d298410d931046c82c21e8a77589f6cd9959b674d32dc722da",
+      "4fc09fb5eaa7368a5c17dd9462155a045848f1020048ea5ae106c2a8dd8308c2",
+      "1254d81cc481950a8454f85e1301fe8687bc3884b7cf4d2a975d4c8116f67423",
+      "3d5ab8e0151dcc203936f12153cd1fafdea87e73ef3aba0f9a72187b9ba32d31",
+      "d673ee578f266cfbd99b327b46ad4cc771cd13b24cdf369345888f026adcb765",
+    ];
+    for (const [index, hash] of earlier.entries()) {
+      const policy = operationPolicy("direct_guidance", index + 1, "installed")!;
+      expect(createHash("sha256").update(policy.instructions).digest("hex")).toBe(hash);
+    }
+  });
+
+  it("dispatches and retries an already admitted version 6 request with its original instructions", async () => {
+    const f = await fixture();
+    const routing = vi.spyOn(TaskTransaction.prototype, "destination").mockResolvedValue({
+      policy: operationPolicy("direct_guidance", 6, "development")!,
+      connection: "chatgpt",
+    });
+    try {
+      await f.queue("Help me compare possible measures.");
+    } finally {
+      routing.mockRestore();
+    }
+    const original = await f.prepare();
+    expect(original.dispatch.request).toMatchObject({
+      operation: "direct_guidance",
+      policy_version: 6,
+      instruction_version: 6,
+      instructions: expect.stringContaining("Keep it useful by calling update_memory"),
+    });
+    await f.finish(original, [], "", {
+      status: "failed",
+      reason: "provider_error",
+      dispatched: true,
+    });
+    const retryCommand = {
+      command: "task.tryAgain",
+      operationId: "retry-direct-guidance",
+      payload: { taskId: original.taskId },
+    } as const;
+    const replacement = value(await f.run(retryCommand));
+    expect(value(await f.run(retryCommand))).toEqual(replacement);
+    const retry = await f.prepare();
+    expect(retry.taskId).toBe(replacement.resultId);
+    expect(retry.dispatch.request).toMatchObject({
+      policy_version: 6,
+      instruction_version: 6,
+      instructions: original.dispatch.request.instructions,
+      input: original.dispatch.request.input,
+      tools: original.dispatch.request.tools,
+    });
+    await f.finish(retry, [], "Start with the measure that addresses your question.");
+    const next = await f.begin("How can I assess that?");
+    expect(next.dispatch.request).toMatchObject({ policy_version: 7, instruction_version: 7 });
+  });
+
+  it.each([
+    ["Onboarding", "I am setting my first research focus on urban cooling."],
+    ["Methodology", "My question about urban cooling is set, and I am choosing a measure."],
+  ])(
+    "uses the same guidance for clarification, acceptance and a standalone save in %s",
+    async (_stage, context) => {
+      // Script provider replies to verify the application's handling of each evaluation case.
+      const f = await fixture();
+      const opening = await f.begin(context + " Help me choose and get started.");
+      await f.finish(opening, [], "Would you compare heat exposure or cooling costs?");
+      const ambiguous = await f.begin("Yes.");
+      expect(ambiguous.dispatch.request).toMatchObject({
+        operation: "direct_guidance",
+        policy_version: 7,
+        instruction_version: 7,
+        instructions: opening.dispatch.request.instructions,
+      });
+      expect(ambiguous.dispatch.request.instructions).toContain(
+        "Keep uncertainty about what the researcher meant in this exchange out of memory",
+      );
+      expect(ambiguous.dispatch.request.instructions).toContain(
+        "Use the same reply for any clarification or useful next step",
+      );
+      expect(ambiguous.dispatch.request.instructions).toContain(
+        "Leave findings from sources out of Project Memory.",
+      );
+      expect(ambiguous.dispatch.request.instructions).toContain(
+        "Identify in the entry text who reported a result or stated a constraint.",
+      );
+      const clarification = "Which measure do you mean: heat exposure or cooling costs?";
+      await f.finish(ambiguous, [], clarification);
+      expect(await f.timeline()).toContainEqual(
+        expect.objectContaining({
+          kind: "message",
+          taskId: ambiguous.taskId,
+          content: clarification,
+        }),
+      );
+      expect(f.query("SELECT * FROM memory_entries")).toEqual([]);
+
+      const decision =
+        "Compare heat exposure if the municipal temperature series covers both districts.";
+      const choose = await f.begin("Heat exposure. What would make that comparison feasible?");
+      await f.finish(
+        choose,
+        [],
+        "I suggest comparing heat exposure if the municipal temperature series covers both districts.",
+      );
+      const acceptedSource = await f.queue("Yes, I choose that approach. " + decision);
+      const accepted = await f.prepare();
+      expect(accepted.dispatch.request.instructions).toBe(ambiguous.dispatch.request.instructions);
+      expect(accepted.dispatch.request.tools).toContainEqual(memoryTool);
+      const acceptance = accepted.transfer.findLast((entry) => entry.kind === "memory_message")!;
+      expect(acceptance.reference).toBe(acceptedSource.resultId);
+      const nextStep =
+        "We'll compare heat exposure if both districts are covered. Start by checking the series for dates and gaps in each district.";
+      await f.finish(
+        accepted,
+        [update(change({ kind: "decision", text: decision, sources: [acceptance.label] }))],
+        nextStep,
+      );
+      expect(await f.timeline()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: "message", taskId: accepted.taskId, content: nextStep }),
+          expect.objectContaining({
+            kind: "memoryChange",
+            taskId: accepted.taskId,
+            added: 1,
+            rejected: 0,
+          }),
+        ]),
+      );
+
+      const secondDecision = "Use weekly averages for the comparison.";
+      const savedSource = await f.queue("Just save this decision. " + secondDecision);
+      const standalone = await f.prepare();
+      expect(standalone.dispatch.request.instructions).toBe(
+        ambiguous.dispatch.request.instructions,
+      );
+      expect(standalone.dispatch.request.input[0]?.text).toContain(decision);
+      const source = standalone.transfer.findLast((entry) => entry.kind === "memory_message")!;
+      const call = update(
+        change({ kind: "decision", text: secondDecision, sources: [source.label] }),
+      );
+      const acknowledgement = "I'll record that the comparison uses weekly averages.";
+      await f.finish(standalone, [call], acknowledgement);
+      expect(await f.finish(standalone, [call], acknowledgement)).toEqual({ recorded: false });
+      expect(await f.timeline()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: "message",
+            taskId: standalone.taskId,
+            content: acknowledgement,
+          }),
+          expect.objectContaining({
+            kind: "memoryChange",
+            taskId: standalone.taskId,
+            added: 1,
+            rejected: 0,
+          }),
+        ]),
+      );
+      expect(
+        f.query(
+          "SELECT v.kind, v.text, s.message_id FROM memory_entry_versions v " +
+            "JOIN memory_version_sources s ON s.version_id=v.id ORDER BY v.rowid",
+        ),
+      ).toEqual([
+        { kind: "decision", text: decision, message_id: bytes(acceptedSource.resultId) },
+        { kind: "decision", text: secondDecision, message_id: bytes(savedSource.resultId) },
+      ]);
+      expect(value(await f.store.prepareTask())).toBeNull();
+    },
+  );
+
   it("keeps researched text, attribution and receipts across staged edits, conflicts and withdrawal", async () => {
     const f = await fixture();
     const original = await f.begin("Choose **municipal registers**.");
@@ -493,8 +669,8 @@ describe("attributed project memory through durable replies", () => {
     const f = await fixture();
     const original = await f.begin("I decided to use municipal registers.");
     expect(original.dispatch.request).toMatchObject({
-      instruction_version: 6,
-      policy_version: 6,
+      instruction_version: 7,
+      policy_version: 7,
       limits: { max_output_bytes: 192 * 1024 },
     });
     expect(original.dispatch.request.tools).toContainEqual(memoryTool);

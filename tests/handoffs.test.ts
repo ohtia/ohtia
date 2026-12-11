@@ -184,7 +184,7 @@ describe("conversation handoffs", () => {
     const f = await fixture(log);
     await f.append("PRIVATE_BEFORE researcher chose public schools");
     const first = await f.prepare();
-    expect(first.dispatch.request).toMatchObject({ policy_version: 6, instruction_version: 6 });
+    expect(first.dispatch.request).toMatchObject({ policy_version: 7, instruction_version: 7 });
     expect(first.dispatch.request.tools).toContainEqual(handoffTool);
     expect(first.dispatch.request.instructions.split(section)).toHaveLength(2);
     const note =

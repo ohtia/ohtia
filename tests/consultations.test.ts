@@ -106,7 +106,7 @@ async function fixture(
       decodeProviderDispatch(JSON.stringify(task.dispatch), "setup-tests")?.request,
     ).toMatchObject({
       operation: "direct_guidance",
-      policy_version: 6,
+      policy_version: 7,
       tools: [
         { name: "propose_consultation" },
         { name: "propose_plan" },
@@ -2074,8 +2074,8 @@ describe("Virgilio plan proposals", () => {
     const { task, proposal } = await record(f, [planCall([second, first])]);
     const request = decodeProviderDispatch(JSON.stringify(task.dispatch), "setup-tests")?.request;
     expect(request).toMatchObject({
-      policy_version: 6,
-      instruction_version: 6,
+      policy_version: 7,
+      instruction_version: 7,
       limits: { max_output_bytes: 192 * 1024 },
       tools: [
         { name: "propose_consultation" },

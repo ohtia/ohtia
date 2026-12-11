@@ -2040,16 +2040,15 @@ describe("confirmed project direct guidance", () => {
     const f = await titleConversation("Quiero delimitar un estudio de tutorías.");
     const reply = await f.reply({ status: "completed", conversation_title: title }, { tools });
     expect(reply.terminal.result).toEqual({ status: "completed" });
-    const ordinaryPrompt = renderProjectInstructions(directGuidanceInstructions, {
-      project_type: "thesis",
-      title: "Redes de cuidado",
-      document_language: "es-AR",
-    });
     if (!tools) {
-      expect(reply.sent.instructions).toContain(
-        ordinaryPrompt.split("\n\nOhtia's thesis research route")[0],
+      expect(requestsConversationTitle(reply.task.dispatch.request)).toBe(true);
+      expect(reply.sent.instructions).toBe(
+        reply.task.dispatch.request.instructions.replace(
+          conversationTitleInstructionSuffix("direct_guidance"),
+          "",
+        ),
       );
-      expect(reply.sent.instructions).not.toContain("exactly once in the same response");
+      expect(requestsConversationTitle(reply.sent)).toBe(false);
     }
     expect((await f.read()).title).toBeNull();
     expect(value(await f.store.readMessages(f.id)).at(-1)).toMatchObject({
@@ -2173,6 +2172,10 @@ describe("confirmed project direct guidance", () => {
     const task = await f.prepare();
     const decoded = decodeProviderDispatch(JSON.stringify(task.dispatch), task.dispatch.generation);
     const expectedRole = roleInstructions
+      .replace(
+        ", make your assumptions explicit, and end with the next useful question.",
+        " and make your assumptions explicit.",
+      )
       .replace("{project_type_name}", "Thesis")
       .replace(
         "{project_type_description}",
@@ -2183,7 +2186,7 @@ describe("confirmed project direct guidance", () => {
       .replace("{document_language}", "es-AR");
     expect(decoded?.request).toMatchObject({
       operation: "direct_guidance",
-      instruction_version: 6,
+      instruction_version: 7,
       instructions: expect.stringContaining(thesisRoute),
       tools: [
         { name: "propose_consultation", strict: true },
@@ -2214,8 +2217,8 @@ describe("confirmed project direct guidance", () => {
     expect(request).toMatchObject({
       operation: "direct_guidance",
       model: "first",
-      policy_version: 6,
-      instruction_version: 6,
+      policy_version: 7,
+      instruction_version: 7,
       document_language: "es-AR",
       tools: [
         { name: "propose_consultation", strict: true },
