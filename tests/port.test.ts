@@ -347,8 +347,6 @@ describe("P3 bounded named bridge with deterministic transport peers", () => {
         "transitionResearchStage",
         "completeResearchStage",
         "readStageReceipt",
-        "previewOnboarding",
-        "confirmOnboarding",
         "readThesisProfile",
         "readThesisProfilePart",
         "saveThesisProfile",
@@ -415,104 +413,6 @@ describe("P3 bounded named bridge with deterministic transport peers", () => {
     expect(await read.result).toEqual({ ok: true, value: status });
     c.dispose();
   });
-  it("binds Onboarding preview and confirmation to the selected conversation", async () => {
-    const c = client();
-    const projectId = "019a8000-0000-7000-8000-000000000001";
-    const conversationId = "019a8000-0000-7000-8000-000000000002";
-    const research = c.port.subscribeResearch({ projectId, conversationId }, () => {});
-    const { subscriptionId } = c.sent.at(-1)!.payload;
-    c.respond({ subscriptionId });
-    expect(await research.ready).toEqual({ ok: true, value: { subscriptionId } });
-    const input = {
-      projectId,
-      conversationId,
-      subscriptionId,
-      question: "Which evidence should I look at first?",
-      selection: { fields: [], includeReview: false, includeFocus: false },
-    };
-    const previewHash = "f".repeat(64);
-    const preview = {
-      projectId,
-      conversationId,
-      previewHash,
-      connection: "chatgpt",
-      availableFields: [],
-      context: ["{}"],
-      messages: [],
-    };
-    const read = c.port.previewOnboarding(input);
-    expect(c.sent.at(-1)).toMatchObject({ operation: "onboarding.preview", payload: input });
-    c.respond({ ...preview, conversationId: projectId });
-    expect(await read.result).toEqual(failure("invalid_service_result"));
-    const refreshed = c.port.previewOnboarding(input);
-    c.respond(preview);
-    expect(await refreshed.result).toEqual({ ok: true, value: preview });
-    expect(
-      await c.port.confirmOnboarding("onboarding-consent", { ...input, previewHash: "invalid" })
-        .result,
-    ).toEqual(failure("invalid_message"));
-    const approved = c.port.confirmOnboarding("onboarding-consent", { ...input, previewHash });
-    expect(c.sent.at(-1)).toMatchObject({
-      operation: "onboarding.confirm",
-      operationId: "onboarding-consent",
-      payload: { ...input, previewHash },
-    });
-    c.respond({ resultId: conversationId });
-    expect(await approved.result).toEqual({ ok: true, value: { resultId: conversationId } });
-    const task = {
-      id: projectId,
-      position: 2,
-      rank: 3,
-      revision: 1,
-      kind: "task",
-      agentId: "virgilio",
-      language: "en",
-      state: "completed",
-      connection: "chatgpt",
-      blockingReason: null,
-      outcomeReason: null,
-      replyMessageId: null,
-      waitingForModels: false,
-      waitingLimit: null,
-      dispatched: true,
-      superseded: false,
-      maxAttemptDurationMs: 600000,
-      maxInactivityMs: 120000,
-      onboarding: true,
-      onboardingAdjustment: {
-        id: conversationId,
-        attemptId: projectId,
-        profileRevisionId: null,
-        adjustment: {
-          target: "focus",
-          value: "take_notes",
-          grounds: "Approved context",
-          unknowns: "Time available",
-        },
-      },
-    };
-    const readTask = () => c.port.readTimeline({ conversationId, ids: [task.id] });
-    const timeline = readTask();
-    c.respond({ items: [task], remaining: [] });
-    expect(await timeline.result).toEqual({ ok: true, value: { items: [task], remaining: [] } });
-    for (const forbidden of [
-      { ...task, state: "failed" },
-      { ...task, agentId: "josefa" },
-      {
-        ...task,
-        onboardingAdjustment: {
-          ...task.onboardingAdjustment,
-          adjustment: { ...task.onboardingAdjustment.adjustment, value: "unrecognized" },
-        },
-      },
-    ]) {
-      const read = readTask();
-      c.respond({ items: [forbidden], remaining: [] });
-      expect(await read.result).toEqual(failure("invalid_service_result"));
-    }
-    c.dispose();
-  });
-
   it("reads the managed location through a closed, bounded operation", async () => {
     const c = client();
     const read = c.port.readManagedStoreLocation();

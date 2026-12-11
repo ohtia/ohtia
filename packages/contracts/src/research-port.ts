@@ -123,19 +123,6 @@ import {
   type FocusWrite,
 } from "./research-focus.js";
 
-import {
-  isOnboardingAdjustment,
-  isOnboardingHash,
-  isOnboardingPreview,
-  isOnboardingQuestion,
-  isOnboardingSelection,
-  onboardingGuidanceVersion,
-  type OnboardingConfirmation,
-  type OnboardingAdjustment,
-  type OnboardingPreview,
-  type OnboardingRequest,
-} from "./onboarding-guidance.js";
-
 export const researchOperations = [
   "agentPreference.list",
   "agentPreference.replace",
@@ -183,8 +170,6 @@ export const researchOperations = [
   "conversation.start",
   "conversation.rename",
   "message.append",
-  "onboarding.preview",
-  "onboarding.confirm",
   "conversation.stop",
   "task.stop",
   "plan.finish",
@@ -346,13 +331,6 @@ export interface TimelineMessage extends TimelineIdentity {
 export interface TimelineTask extends TimelineIdentity {
   readonly kind: "task";
   readonly rank: 3;
-  readonly onboarding?: true;
-  readonly onboardingAdjustment?: {
-    readonly id: string;
-    readonly attemptId: string;
-    readonly profileRevisionId: string | null;
-    readonly adjustment: OnboardingAdjustment;
-  };
   readonly consultation?: true;
   readonly replacesTaskId?: string | null;
   readonly consultationRetryFits?: boolean;
@@ -582,7 +560,6 @@ export interface ReplyDetails {
   readonly agentId: ReplyAgent;
   readonly operation: ProviderOperation;
   readonly instructionVersion: number;
-  readonly onboarding?: true;
   readonly connectionId: string;
   readonly connectionKind: "subscription" | "api_key";
   readonly accountRevision: string | null;
@@ -936,8 +913,6 @@ export interface ResearchInputs {
   };
   "conversation.rename": ResearchPayloads["conversation.rename"];
   "message.append": { readonly conversationId: string; readonly content: string | TextDescriptor };
-  "onboarding.preview": ProjectResearchScope & OnboardingRequest;
-  "onboarding.confirm": ProjectResearchScope & OnboardingConfirmation;
   "projectAttention.list": { readonly cursor: string | null; readonly count: number };
   "project.list": { readonly cursor: ProjectCursor | null; readonly count: number };
   "conversation.list": {
@@ -1050,8 +1025,6 @@ export interface ResearchOutputs {
   "conversation.start": ResearchResult;
   "conversation.rename": ResearchResult;
   "message.append": ResearchResult;
-  "onboarding.preview": OnboardingPreview;
-  "onboarding.confirm": ResearchResult;
   "project.list": ListPage<ProjectSummary, ProjectCursor>;
   "projectAttention.list": ProjectAttentionPage;
   "conversation.list": ListPage<ConversationSummary, ConversationCursor>;
@@ -1261,11 +1234,6 @@ export interface ResearchPort {
     operationId: string,
     input: ResearchInputs["message.append"],
   ): PortCall<ResearchResult>;
-  previewOnboarding(input: ResearchInputs["onboarding.preview"]): PortCall<OnboardingPreview>;
-  confirmOnboarding(
-    operationId: string,
-    input: ResearchInputs["onboarding.confirm"],
-  ): PortCall<ResearchResult>;
   listProjectAttention(
     input: ResearchInputs["projectAttention.list"],
   ): PortCall<ProjectAttentionPage>;
@@ -1315,7 +1283,6 @@ export function isResearchMutation(value: string): value is WindowResearchComman
     "conversation.start",
     "conversation.rename",
     "message.append",
-    "onboarding.confirm",
     "conversation.stop",
     "task.stop",
     "plan.finish",
@@ -1510,8 +1477,6 @@ function privateNoteInputIntent(
 }
 export function projectResearchScope(request: Request): ProjectResearchScope | undefined {
   switch (request.operation) {
-    case "onboarding.preview":
-    case "onboarding.confirm":
     case "manuscript.list":
     case "manuscript.read":
     case "manuscript.readPart":
@@ -2106,24 +2071,6 @@ export function researchInput(operation: ResearchOperation, value: unknown): boo
         isResearchId(value.projectId) &&
         content(value.content)
       );
-    case "onboarding.preview":
-    case "onboarding.confirm":
-      return (
-        exact(value, [
-          "projectId",
-          "conversationId",
-          "subscriptionId",
-          "selection",
-          "question",
-          ...(operation === "onboarding.confirm" ? ["previewHash"] : []),
-        ]) &&
-        isResearchId(value.projectId) &&
-        isResearchId(value.conversationId) &&
-        opaque(value.subscriptionId) &&
-        isOnboardingSelection(value.selection) &&
-        isOnboardingQuestion(value.question) &&
-        (operation === "onboarding.preview" || isOnboardingHash(value.previewHash))
-      );
     case "message.append":
       return (
         exact(value, ["conversationId", "content"]) &&
@@ -2551,8 +2498,6 @@ function item(value: unknown): boolean {
       "superseded",
       "maxAttemptDurationMs",
       "maxInactivityMs",
-      ...(value.onboarding === true ? ["onboarding"] : []),
-      ...(Object.hasOwn(value, "onboardingAdjustment") ? ["onboardingAdjustment"] : []),
       ...(value.consultation === true
         ? ["consultation", "replacesTaskId", "consultationRetryFits"]
         : []),
@@ -2564,18 +2509,6 @@ function item(value: unknown): boolean {
           ]
         : []),
     ]) &&
-    (value.onboarding !== true ||
-      (value.agentId === "virgilio" &&
-        value.consultation === undefined &&
-        value.synthesis === undefined)) &&
-    (!Object.hasOwn(value, "onboardingAdjustment") ||
-      (value.onboarding === true &&
-        value.state === "completed" &&
-        exact(value.onboardingAdjustment, ["id", "attemptId", "profileRevisionId", "adjustment"]) &&
-        isResearchId(value.onboardingAdjustment.id) &&
-        isResearchId(value.onboardingAdjustment.attemptId) &&
-        nullable(value.onboardingAdjustment.profileRevisionId, isResearchId) &&
-        isOnboardingAdjustment(value.onboardingAdjustment.adjustment))) &&
     (value.synthesis !== true ||
       (value.agentId === "virgilio" &&
         value.consultation === undefined &&
@@ -2807,7 +2740,6 @@ export function researchOutput(operation: ResearchOperation, value: unknown): bo
           value.receipt.stageDecision.stageId === value.stageId &&
           value.receipt.stageDecision.operationId === value.operationId))
     );
-  if (operation === "onboarding.preview") return isOnboardingPreview(value);
   if (operation === "profile.reviewRead") return isProfileReviewSnapshot(value);
   if (operation === "profile.review") return isProfileReviewWrite(value);
   if (operation === "profile.reviewReceipt")
@@ -2865,7 +2797,6 @@ export function researchOutput(operation: ResearchOperation, value: unknown): bo
         "agentId",
         "operation",
         "instructionVersion",
-        ...(obj(value) && value.onboarding === true ? ["onboarding"] : []),
         "connectionId",
         "connectionKind",
         "account",
@@ -2887,9 +2818,6 @@ export function researchOutput(operation: ResearchOperation, value: unknown): bo
       isReplyAgent(value.agentId) &&
       providerOperations.includes(value.operation as ProviderOperation) &&
       integer(value.instructionVersion) &&
-      (value.onboarding !== true ||
-        (value.operation === "direct_guidance" &&
-          value.instructionVersion === onboardingGuidanceVersion)) &&
       isConnectionId(value.connectionId) &&
       (value.connectionKind === "subscription" || value.connectionKind === "api_key") &&
       (value.account === null ||
@@ -3696,8 +3624,6 @@ export function researchResultMatches(
         (obj(output.receipt) &&
           stageDecisionMatches(input, output.receipt.stageDecision, input.operationId)))
     );
-  if (operation === "onboarding.preview")
-    return output.projectId === input.projectId && output.conversationId === input.conversationId;
   if (operation === "profile.reviewRead")
     return (
       output.projectId === input.projectId &&

@@ -692,8 +692,6 @@ export function createFoundationPort(
     stopTask: (id, input) => call("task.stop", input, id),
     readDestination: (input) => call("destination.read", input),
     appendMessage: (id, input) => call("message.append", input, id),
-    previewOnboarding: (input) => call("onboarding.preview", input),
-    confirmOnboarding: (id, input) => call("onboarding.confirm", input, id),
     listProjectAttention: (input) => call("projectAttention.list", input),
     listProjects: (input) => call("project.list", input),
     listConversations: (input) => call("conversation.list", input),

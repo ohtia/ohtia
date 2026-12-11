@@ -36,7 +36,6 @@ import { consultationRetryFits } from "./work-limits.js";
 import { sql, type Kysely } from "kysely";
 import {
   failure,
-  isOnboardingAdjustment,
   isReplyAgent,
   conversationPreviewPrefixLimit,
   handoffSelectionPageSize,
@@ -407,16 +406,6 @@ async function timelineItem(
     .executeTakeFirst();
   const policy = recordedOperationPolicy(task.operation, task.policy_version);
   if (!policy) throw new Error("Task policy unavailable.");
-  const onboarding =
-    task.operation === "direct_guidance"
-      ? await db
-          .selectFrom("onboarding_guidance as g")
-          .leftJoin("onboarding_guidance_adjustments as a", "a.task_id", "g.task_id")
-          .select(["g.task_id", "g.profile_revision_id", "a.id", "a.attempt_id", "a.proposal"])
-          .where("g.task_id", "=", task.id)
-          .executeTakeFirst()
-      : undefined;
-  const adjustment: unknown = onboarding?.proposal ? JSON.parse(onboarding.proposal) : undefined;
   const synthesis =
     task.kind === "synthesis"
       ? await db
@@ -433,19 +422,6 @@ async function timelineItem(
     id,
     kind: "task",
     rank: 3,
-    ...(onboarding ? { onboarding: true as const } : {}),
-    ...(onboarding?.id && onboarding.attempt_id && isOnboardingAdjustment(adjustment)
-      ? {
-          onboardingAdjustment: {
-            id: identifier(onboarding.id),
-            attemptId: identifier(onboarding.attempt_id),
-            profileRevisionId: onboarding.profile_revision_id
-              ? identifier(onboarding.profile_revision_id)
-              : null,
-            adjustment,
-          },
-        }
-      : {}),
     revision: task.state_revision,
     position: task.position,
     ...(task.kind === "consultation"
@@ -604,13 +580,6 @@ export async function readResearch(
   attention: ResearchAttention,
 ): Promise<Outcome<unknown>> {
   switch (request.operation) {
-    case "onboarding.preview": {
-      const result = await new TaskTransaction(db, context).readOnboarding(
-        request.payload,
-        request.payload.subscriptionId,
-      );
-      return result.ok ? { ok: true, value: result.value.preview } : result;
-    }
     case "agentPreference.list": {
       const { operationId } = request.payload;
       const preferences = await readAgentPreferences(db, context.connections);

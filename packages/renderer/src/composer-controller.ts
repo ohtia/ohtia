@@ -14,8 +14,7 @@ import {
   type ResearchScope,
 } from "@ohtia/contracts";
 
-export type ComposerNotice =
-  "pendingLimit" | "replyActive" | "inputTooLarge" | "uncertain" | "failed";
+export type ComposerNotice = "pendingLimit" | "inputTooLarge" | "uncertain" | "failed";
 export interface ComposerState {
   readonly text: string;
   readonly agentId: ReplyAgent;
@@ -379,7 +378,6 @@ export class ComposerController {
 }
 function saveNotice(code: string, starting: boolean): ComposerNotice {
   if (code === "pending_limit_reached") return "pendingLimit";
-  if (code === "conversation_busy") return "replyActive";
   if (!starting && code === "input_too_large") return "inputTooLarge";
   return ["uncertain", "timeout", "cancelled", "disposed", "invalid_service_result"].includes(code)
     ? "uncertain"

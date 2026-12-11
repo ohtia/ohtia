@@ -945,7 +945,6 @@ function ApplicationContent({ bridge }: { readonly bridge: DesktopBridge }) {
                           <div className="chat-timeline-slot">
                             <ConversationView
                               state={conversationState}
-                              onboardingGuidance={bootstrap.onboardingGuidance === true}
                               sharedReplyAnnouncements
                               onOpenMemory={() => {
                                 openMemory();

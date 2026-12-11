@@ -222,9 +222,7 @@ function DetailValues({
     [
       message(locale, "replyDetails.operation"),
       message(locale, "replyDetails.operationVersion", {
-        operation: details.onboarding
-          ? message(locale, "workflow.thesis.onboarding.name")
-          : message(locale, `replyDetails.operation.${operation}`),
+        operation: message(locale, `replyDetails.operation.${operation}`),
         version: details.instructionVersion,
       }),
     ],
