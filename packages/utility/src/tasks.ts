@@ -603,7 +603,7 @@ export class TaskTransaction {
         : project.setup_confirmed_at === null
           ? "project_setup"
           : "direct_guidance",
-      project.is_development ? 1 : project.setup_confirmed_at === null ? 2 : 6,
+      project.is_development ? 1 : project.setup_confirmed_at === null ? 2 : 7,
       this.context.mode,
     );
     return policy ? { policy, connection: await this.agentConnection(recipient) } : null;

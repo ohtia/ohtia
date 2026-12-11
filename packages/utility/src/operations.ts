@@ -5,6 +5,7 @@ import {
   directGuidanceInstructionsV4,
   directGuidanceInstructionsV5,
   directGuidanceInstructionsV6,
+  directGuidanceInstructionsV7,
 } from "./direct-guidance.js";
 import {
   searchStrategyInstructions,
@@ -89,6 +90,14 @@ const directGuidanceV1: OperationPolicy = Object.freeze({
   retry_backoff_ms: 0,
   instructions: directGuidanceInstructions,
   modes: Object.freeze(["development", "installed", "qualification"] as const),
+});
+
+const directGuidanceV6 = Object.freeze({
+  ...directGuidanceV1,
+  version: 6,
+  instruction_version: 6,
+  max_output_bytes: 192 * 1024,
+  instructions: directGuidanceInstructionsV6,
 });
 
 const searchStrategyV1: OperationPolicy = Object.freeze({
@@ -191,12 +200,12 @@ const policies: readonly OperationPolicy[] = Object.freeze([
     max_output_bytes: 160 * 1024,
     instructions: directGuidanceInstructionsV5,
   }),
+  directGuidanceV6,
   Object.freeze({
-    ...directGuidanceV1,
-    version: 6,
-    instruction_version: 6,
-    max_output_bytes: 192 * 1024,
-    instructions: directGuidanceInstructionsV6,
+    ...directGuidanceV6,
+    version: 7,
+    instruction_version: 7,
+    instructions: directGuidanceInstructionsV7,
   }),
   searchStrategyV1,
   Object.freeze({

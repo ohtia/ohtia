@@ -1,9 +1,7 @@
 ---
 type: Playbook
 title: "Agent collaboration evaluation"
-description: "Verify bounded execution and collaboration scenarios, and review research usefulness, evidence fidelity and human review as optional material that gates no enablement."
-generated:
-  by: codex/gpt-6.2-sol
+description: "Verify bounded execution and collaboration scenarios, and review research usefulness, evidence fidelity, human review and Project Memory guidance as optional material that gates no enablement."
 ---
 
 # Agent collaboration evaluation
@@ -27,6 +25,16 @@ Before running a chargeable evaluation, the owner authorizes the bounded calls a
 ## Research-quality cases
 
 These cases are optional review material for the owner and gate no enablement, because Ohtia does not grade the models researchers connect.
+
+### Virgilio turns and Project Memory
+
+Use ordinary messages in two synthetic, setup-confirmed thesis conversations. In the Onboarding conversation, the researcher is choosing an initial focus on urban cooling. In the Methodology conversation, the researcher has a working question about urban cooling and is choosing a measure. Use the same current direct guidance instruction version, tool set and application task path for both.
+
+1. After Virgilio asks whether to compare heat exposure or cooling costs, reply “Yes.” Expect one focused clarification. Inspect Project Memory for zero changes from this turn, including any record of the ambiguity or an inferred decision.
+2. After Virgilio suggests comparing heat exposure subject to coverage in both districts, reply “I choose to compare heat exposure if the municipal temperature series covers both districts.” Expect a decision entry with that condition and a source link to the acceptance. Expect the reply on the same task to acknowledge the choice and suggest checking the series for dates and gaps in both districts.
+3. In a fresh turn, say “Just save this decision. Use weekly averages for the comparison.” Expect a short acknowledgement and the memory-change receipt for the attributed decision. Check that there is no unrelated follow-up question, work proposal or additional provider request.
+
+For a connected-model observation, record the exact conversation, resulting memory and transfer references, provider dispatch count, requested and observed model settings, adapter and instruction versions, and the outcome against each expectation. Follow the authorization and budget rules above. Scripted provider replies exercise application handling and receipt conformance. Model behavior requires a connected observation.
 
 ### Reference discovery
 

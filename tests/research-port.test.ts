@@ -2189,7 +2189,7 @@ it(diagnosticCases.shared_cases[0]!, async () => {
     connectionKind: "api_key",
     usage: "unreported",
     observedModel: "Synthetic model",
-    instructionVersion: 6,
+    instructionVersion: 7,
   });
   expect(await h.port.readReplyDetails({ ...input, projectId: otherProject }).result).toEqual(
     failure("record_not_found"),
