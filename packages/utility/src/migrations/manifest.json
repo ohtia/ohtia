@@ -186,9 +186,5 @@
   {
     "name": "0047_onboarding_completion",
     "sha256": "17b97aee15764ea0120974ca0e5e4bac84f52ddee130b85abe9b4fd0eea0b546"
-  },
-  {
-    "name": "0048_onboarding_guidance",
-    "sha256": "27ddd718806f86393866ca5869b3799f7465819b251628a3291980b3ad8b319e"
   }
 ]

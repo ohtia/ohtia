@@ -346,11 +346,6 @@ import {
   tables as onboardingCompletionTables,
   objects as onboardingCompletionObjects,
 } from "./migrations/0047_onboarding_completion.mjs";
-import {
-  up as onboardingGuidanceMigration,
-  tables as onboardingGuidanceTables,
-  objects as onboardingGuidanceObjects,
-} from "./migrations/0048_onboarding_guidance.mjs";
 
 interface PresentationReceiptRow extends Omit<Receipt, "value"> {
   feature: PresentationFeature;
@@ -523,7 +518,6 @@ const names = [
   "0045_profile_reviews",
   "0046_research_focus",
   "0047_onboarding_completion",
-  "0048_onboarding_guidance",
 ] as const;
 const target = names.length;
 const targetName = migrationTarget();
@@ -766,7 +760,6 @@ function compatibility(db: Database.Database, artifacts: readonly Artifact[]): n
     ...(revision >= 45 ? Object.keys(profileReviewTables) : []),
     ...(revision >= 46 ? Object.keys(focusTables) : []),
     ...(revision >= 47 ? Object.keys(onboardingCompletionTables) : []),
-    ...(revision >= 48 ? Object.keys(onboardingGuidanceTables) : []),
   ].sort();
   if (JSON.stringify(tables.map((row) => row.name)) !== JSON.stringify(expected))
     throw new Error("Unexpected source schema.");
@@ -1031,7 +1024,6 @@ function compatibility(db: Database.Database, artifacts: readonly Artifact[]): n
     ...(revision >= 45 ? Object.entries(profileReviewTables) : []),
     ...(revision >= 46 ? Object.entries(focusTables) : []),
     ...(revision >= 47 ? Object.entries(onboardingCompletionTables) : []),
-    ...(revision >= 48 ? Object.entries(onboardingGuidanceTables) : []),
     ...(revision >= 27 ? Object.entries(handoffTables) : []),
     ...(revision >= 31 ? [["usage_reports", usageReports]] : []),
     ...(revision >= 34
@@ -1102,7 +1094,6 @@ function compatibility(db: Database.Database, artifacts: readonly Artifact[]): n
                 ...(revision >= 45 ? profileReviewObjects : {}),
                 ...(revision >= 46 ? focusObjects : {}),
                 ...(revision >= 47 ? onboardingCompletionObjects : {}),
-                ...(revision >= 48 ? onboardingGuidanceObjects : {}),
               }
             : researchObjects,
         ).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -1564,7 +1555,6 @@ export class DurableStore {
                 "0045_profile_reviews": { up: profileReviewMigration },
                 "0046_research_focus": { up: focusMigration },
                 "0047_onboarding_completion": { up: onboardingCompletionMigration },
-                "0048_onboarding_guidance": { up: onboardingGuidanceMigration },
               }),
           },
         });
@@ -3328,7 +3318,6 @@ export class DurableStore {
         "conversation.start": { event_name: "ohtia.conversation.started" },
         "conversation.rename": { event_name: "ohtia.conversation.renamed" },
         "message.append": { event_name: "ohtia.message.appended" },
-        "onboarding.confirm": { event_name: "ohtia.message.appended" },
         "task.stop": { event_name: "ohtia.task.stop_requested" },
         "conversation.stop": { event_name: "ohtia.conversation.stop_requested" },
         "task.startAgain": { event_name: "ohtia.task.replaced" },

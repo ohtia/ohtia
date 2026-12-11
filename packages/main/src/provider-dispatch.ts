@@ -9,7 +9,6 @@ import {
   isHandoffTool,
   isPlanChangeTool,
   isMemoryTool,
-  isOnboardingAdjustmentTool,
   requestsConversationTitle,
   conversationTitlePolicy,
   conversationTitleInstructionSuffix,
@@ -67,7 +66,6 @@ interface Dispatched {
   handoffToolEnabled: boolean;
   planChangeToolEnabled: boolean;
   memoryToolEnabled: boolean;
-  onboarding: boolean;
   readonly calls: Map<string | symbol, BufferedToolCall>;
   sampledWall: number;
   sampledMono: number;
@@ -145,7 +143,6 @@ export class ProviderDispatch {
   constructor(
     adapters: readonly ProviderAdapter[],
     private readonly options: {
-      readonly allowOnboarding?: boolean;
       readonly state: (connection: string) => ConnectionState | undefined;
       readonly mayDispatchModel?: (
         connection: string,
@@ -268,7 +265,6 @@ export class ProviderDispatch {
       handoffToolEnabled: request.tools.some(isHandoffTool),
       planChangeToolEnabled: request.tools.some(isPlanChangeTool),
       memoryToolEnabled: request.tools.some(isMemoryTool),
-      onboarding: request.onboarding_intent !== undefined,
       calls: new Map(),
       sampledWall: this.wall(),
       sampledMono: this.monotonic(),
@@ -304,12 +300,7 @@ export class ProviderDispatch {
         return;
       }
       const adapter = this.adapters.get(request.connection);
-      if (
-        !adapter?.requests ||
-        !adapter.declaration.capabilities.text ||
-        (record.onboarding &&
-          (!this.options.allowOnboarding || !adapter.declaration.capabilities.tools))
-      ) {
+      if (!adapter?.requests || !adapter.declaration.capabilities.text) {
         refuse("connection_expired");
         return;
       }
@@ -508,10 +499,9 @@ export class ProviderDispatch {
     if (this.records.get(record.attempt) !== record) return;
     for (const [id, call] of record.calls)
       if (
-        !record.onboarding &&
-        ((!record.handoffToolEnabled && isHandoffTool(call)) ||
-          (!record.planChangeToolEnabled && isPlanChangeTool(call)) ||
-          (!record.memoryToolEnabled && isMemoryTool(call)))
+        (!record.handoffToolEnabled && isHandoffTool(call)) ||
+        (!record.planChangeToolEnabled && isPlanChangeTool(call)) ||
+        (!record.memoryToolEnabled && isMemoryTool(call))
       )
         record.calls.delete(id);
     if (result.status === "completed" && record.conversationTitle) {
@@ -524,7 +514,6 @@ export class ProviderDispatch {
       result.status === "completed" &&
       [...record.calls.values()].some(
         (call) =>
-          (record.onboarding && !isOnboardingAdjustmentTool(call)) ||
           !call.complete ||
           !isProviderEvent({
             type: "tool_call",

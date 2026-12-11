@@ -1,6 +1,5 @@
 import { isManuscriptSaveReason } from "@ohtia/contracts";
 import { digest } from "./research-text.js";
-import type { OnboardingSchema } from "./onboarding-guidance.js";
 import { isEntityId } from "./entity-id.js";
 import { replaceAgentPreference, type AgentPreferenceSchema } from "./agent-preferences.js";
 import type {
@@ -128,7 +127,6 @@ export interface ResearchSchema
     TaskSchema,
     MemorySchema,
     AgentPreferenceSchema,
-    OnboardingSchema,
     ThesisProfileSchema,
     ProfileReviewSchema,
     ResearchFocusSchema,
@@ -355,14 +353,6 @@ const payloadKeys = {
   "conversation.start": ["projectId", "content"],
   "conversation.rename": ["conversationId", "title", "expectedUpdatedAt"],
   "message.append": ["conversationId", "content"],
-  "onboarding.confirm": [
-    "projectId",
-    "conversationId",
-    "selection",
-    "question",
-    "previewHash",
-    "subscriptionId",
-  ],
 } as const;
 
 /** Runs only inside the DurableStore's reserved transaction and admission boundary. */
@@ -401,12 +391,6 @@ export async function applyResearchCommand(
       case "profile.save":
         hex = profileSaveHash(input.payload);
         break;
-      case "onboarding.confirm": {
-        const { subscriptionId, ...request } = input.payload;
-        if (!isIdentifier(subscriptionId)) return failure("invalid_message");
-        hex = digest(canonicalJson(request));
-        break;
-      }
       case "focus.select":
         if (
           Object.keys(input.payload).sort().join(",") !== "intent,projectId" ||
@@ -999,50 +983,6 @@ export async function applyResearchCommand(
           revision: current.revision + 1,
         })
         .where("id", "=", result)
-        .execute();
-      break;
-    }
-    case "onboarding.confirm": {
-      const request = input.payload;
-      const scope = await tasks.readOnboarding(request, request.subscriptionId);
-      if (!scope.ok) return scope;
-      if (scope.value.preview.previewHash !== request.previewHash) return failure("input_changed");
-      const project = bytes(request.projectId);
-      const conversation = bytes(request.conversationId);
-      const admission = await tasks.admission(
-        project,
-        conversation,
-        request.question,
-        "virgilio",
-        true,
-      );
-      if (!admission.ok) return admission;
-      result = await append(db, conversation, request.question, now);
-      const saved = await db
-        .selectFrom("messages")
-        .select("position")
-        .where("id", "=", result)
-        .executeTakeFirstOrThrow();
-      const task = await tasks.accept(
-        project,
-        conversation,
-        saved.position,
-        input.operationId,
-        "virgilio",
-      );
-      const refs = scope.value.references;
-      await db
-        .insertInto("onboarding_guidance")
-        .values({
-          task_id: task,
-          project_id: project,
-          conversation_id: conversation,
-          message_id: result,
-          profile_revision_id: refs.profile,
-          review_id: refs.review,
-          focus_revision: refs.focus,
-          scope: canonicalJson(scope.value.binding),
-        })
         .execute();
       break;
     }

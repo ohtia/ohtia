@@ -23,7 +23,6 @@ import {
   omittedMessagesNote,
   operationPolicy,
 } from "../packages/utility/src/operations.js";
-import { onboardingAdjustmentTool } from "../packages/utility/src/onboarding-guidance.js";
 import { DurableProvider } from "../packages/utility/src/durable-provider.js";
 import { storageFixture } from "./fixtures/storage.js";
 import { createStatusService } from "../packages/utility/src/status-service.js";
@@ -540,7 +539,6 @@ function dispatcher(
     state?: "connected" | "disconnected" | (() => "connected" | "disconnected");
     wall?: () => number;
     onSend?: (event: ProviderEvent) => void;
-    allowOnboarding?: true;
   } = {},
 ) {
   const sent: { generation: string; event: ProviderEvent }[] = [];
@@ -556,7 +554,6 @@ function dispatcher(
     },
     diagnostic: (event) => diagnostics.push(event),
     wallClock: options.wall,
-    ...(options.allowOnboarding ? { allowOnboarding: true } : {}),
   });
   dispatch.begin("g1");
   const message = (
@@ -574,65 +571,6 @@ function dispatcher(
   return { dispatch, sent, diagnostics, message, results };
 }
 describe("main's dispatch guards", () => {
-  it("restricts Onboarding dispatch to qualification and declines an unsolicited tool", async () => {
-    const send = vi.fn<ProviderRequests["send"]>(async (_request, control) => {
-      if (!control.release()) throw new Error("Expected the synthetic permit to release.");
-      control.emit({
-        type: "tool_start",
-        id: "unexpected",
-        namespace: "ohtia",
-        name: "update_memory",
-      });
-      control.emit({ type: "tool_arguments", id: "unexpected", text: "{}" });
-      control.emit({ type: "tool_end", id: "unexpected" });
-      control.emit({ type: "result", result: { status: "completed" } });
-    });
-    const adapter = createFakeProvider({ send });
-    const installed = dispatcher(adapter);
-    const qualified = dispatcher(adapter, { allowOnboarding: true });
-    const noTools = dispatcher(
-      {
-        ...adapter,
-        declaration: {
-          ...adapter.declaration,
-          capabilities: { ...adapter.declaration.capabilities, tools: false },
-        },
-      },
-      { allowOnboarding: true },
-    );
-    const original = installed.message();
-    const scoped: ProviderDispatchMessage = {
-      ...original,
-      request: {
-        ...original.request,
-        operation: "direct_guidance",
-        onboarding_intent: 1,
-        policy_version: 6,
-        instruction_version: 6,
-        document_language: "en",
-        input: [
-          { role: "user", text: "{}" },
-          { role: "user", text: "What should I investigate?" },
-        ],
-        tools: [onboardingAdjustmentTool],
-      },
-    };
-    expect(decodeProviderDispatch(JSON.stringify(scoped), "g1")).toEqual(scoped);
-    await installed.dispatch.receive(scoped);
-    await noTools.dispatch.receive(scoped);
-    expect(installed.results()[0]).toMatchObject({
-      result: { status: "failed", dispatched: false },
-    });
-    expect(noTools.results()[0]).toMatchObject({ result: { status: "failed", dispatched: false } });
-    expect(send).not.toHaveBeenCalled();
-    await qualified.dispatch.receive(scoped);
-    expect(send).toHaveBeenCalledOnce();
-    expect(qualified.results()[0]).toMatchObject({
-      result: { status: "failed", reason: "invalid_output", dispatched: true },
-    });
-    expect(qualified.sent.map(({ event }) => event.type)).not.toContain("tool_call");
-  });
-
   it("refuses a permit two seconds old or issued in the future, sending nothing", async () => {
     const send = vi.fn<ProviderRequests["send"]>();
     const h = dispatcher(createFakeProvider({ send }));

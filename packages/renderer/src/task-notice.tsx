@@ -99,13 +99,9 @@ export function taskNoticeContent(
   if (task.state === "running")
     return hasText ? null : status(message(locale, "taskNotice.replying", { service }));
   if (task.state === "cancelling") return status(text("stopping"));
-  if (task.onboarding && task.outcomeReason === "invalid_output")
-    return status(message(locale, "onboardingGuidance.unavailable"));
   if (task.outcomeReason === "destination_changed")
     return status(message(locale, "agents.destinationChanged", { agent, service }));
   if (task.state === "blocked") {
-    if (task.onboarding && task.blockingReason === "input_changed")
-      return status(message(locale, "onboardingGuidance.changed"));
     if (task.blockingReason === "configuration_unavailable")
       return status(
         task.modelName
@@ -492,9 +488,8 @@ export function TaskNotice({
     (task.state === "failed" || task.outcomeReason === "destination_changed") &&
     !["not_eligible", "input_too_large"].includes(task.outcomeReason ?? "");
   const fits = !task.consultation || task.consultationRetryFits === true;
-  const retry = !task.onboarding && !handoff && !setupFinal && fits && retryableFailure;
-  const restart =
-    !task.onboarding && !handoff && !setupFinal && fits && latest && task.state === "uncertain";
+  const retry = !handoff && !setupFinal && fits && retryableFailure;
+  const restart = !handoff && !setupFinal && fits && latest && task.state === "uncertain";
   const resume =
     usage &&
     isUsagePauseConnection(task.connection) &&

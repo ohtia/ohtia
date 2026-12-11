@@ -2894,13 +2894,7 @@ it("binds message-copy scope only to the latest service-admitted research subscr
     return service.dispatch.mock.calls.at(-1)[0];
   };
   const request = (
-    operation:
-      | "project.rename"
-      | "project.read"
-      | "profile.read"
-      | "stage.transition"
-      | "onboarding.preview"
-      | "onboarding.confirm",
+    operation: "project.rename" | "project.read" | "profile.read" | "stage.transition",
     requestId: string,
     target: string,
     allowed = false,
@@ -2935,21 +2929,12 @@ it("binds message-copy scope only to the latest service-admitted research subscr
                     transition: { kind: "enter" },
                   },
                 }
-              : operation === "onboarding.preview" || operation === "onboarding.confirm"
-                ? {
-                    projectId,
-                    conversationId: target,
-                    subscriptionId,
-                    question: "¿Cómo puedo acotar el tema?",
-                    selection: { fields: [], includeReview: false, includeFocus: false },
-                    ...(operation === "onboarding.confirm" ? { previewHash: "f".repeat(64) } : {}),
-                  }
-                : {
-                    projectId: target,
-                    title: "Working title",
-                    subtitle: null,
-                    expectedTitleRevision: 1,
-                  },
+              : {
+                  projectId: target,
+                  title: "Working title",
+                  subtitle: null,
+                  expectedTitleRevision: 1,
+                },
     });
     if (!envelope.ok) throw new Error("Invalid project fixture");
     const before = service.dispatch.mock.calls.length;
@@ -2985,8 +2970,6 @@ it("binds message-copy scope only to the latest service-admitted research subscr
   };
   reply(first);
   request("profile.read", "on-first-selection", projectId, true);
-  request("onboarding.preview", "selected-onboarding", conversationId, true);
-  request("onboarding.confirm", "wrong-conversation", projectId);
   request("project.rename", "active-project", projectId, true);
   request("project.read", "wrong-project", conversationId);
   expect(await h.action("read")).toMatchObject({ openConversation: { projectId, conversationId } });
@@ -3007,14 +2990,6 @@ it("binds message-copy scope only to the latest service-admitted research subscr
   request("stage.transition", "wrong-stage-project", conversationId, false, "scope-5");
   request("profile.read", "renewed-profile-selection", projectId, true, "scope-5");
   request("project.read", "project-only-scope", projectId, true);
-  request(
-    "onboarding.preview",
-    "onboarding-without-conversation",
-    conversationId,
-    false,
-    "scope-5",
-  );
-  request("onboarding.confirm", "onboarding-with-stale-subscription", conversationId);
   const unsubscribe = h.constants.encodeEnvelope({
     protocol: 1,
     policy: h.constants.policyId,

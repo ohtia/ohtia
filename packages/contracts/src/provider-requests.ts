@@ -2,7 +2,6 @@ import { validConversationTitle } from "./research.js";
 import { isResearchId, researcherMessageLimit } from "./research-port.js";
 import { portLimits, utf8Size, isIdentifier } from "./port.js";
 import { isConnectionId } from "./connections.js";
-import { onboardingContextBytes, onboardingGuidanceVersion } from "./onboarding-guidance.js";
 
 /**
  * Provider requests between the data service, which decides and prepares them without credentials,
@@ -177,9 +176,6 @@ export function isPlanChangeTool(tool: { namespace: unknown; name: unknown }): b
 export function isMemoryTool(tool: { namespace: unknown; name: unknown }): boolean {
   return tool.namespace === "ohtia" && tool.name === "update_memory";
 }
-export function isOnboardingAdjustmentTool(tool: { namespace: unknown; name: unknown }): boolean {
-  return tool.namespace === "ohtia" && tool.name === "propose_onboarding_adjustment";
-}
 export function isCollaborationProposal(tool: { namespace: unknown; name: unknown }): boolean {
   return (
     isConsultationTool(tool) || isPlanTool(tool) || isHandoffTool(tool) || isPlanChangeTool(tool)
@@ -242,7 +238,6 @@ export interface ProviderToolCall {
 export interface ProviderRequestData {
   readonly attempt: string;
   readonly operation: ProviderOperation;
-  readonly onboarding_intent?: typeof onboardingGuidanceVersion;
   readonly project: string;
   readonly policy_version: number;
   readonly instruction_version: number;
@@ -541,9 +536,7 @@ function isToolField(field: unknown, arrays: boolean): boolean {
 export function isProviderRequestData(value: unknown): value is ProviderRequestData {
   if (!record(value)) return false;
   const version = value.instruction_version;
-  const onboarding = Object.hasOwn(value, "onboarding_intent");
   const withMemory =
-    !onboarding &&
     typeof version === "number" &&
     ((value.operation === "direct_guidance" && version >= 6) ||
       (value.operation === "search_strategy_planning" && version >= 4) ||
@@ -553,7 +546,6 @@ export function isProviderRequestData(value: unknown): value is ProviderRequestD
     exact(value, [
       "attempt",
       "operation",
-      ...(onboarding ? ["onboarding_intent"] : []),
       "project",
       "policy_version",
       "instruction_version",
@@ -577,12 +569,6 @@ export function isProviderRequestData(value: unknown): value is ProviderRequestD
     value.instruction_version > 0 &&
     (value.document_language === null || boundedText(value.document_language, 32)) &&
     providerOperations.includes(value.operation as ProviderOperation) &&
-    (!onboarding ||
-      (value.onboarding_intent === onboardingGuidanceVersion &&
-        value.operation === "direct_guidance" &&
-        value.policy_version === 6 &&
-        value.instruction_version === 6 &&
-        typeof value.document_language === "string")) &&
     isConnectionId(value.connection) &&
     isProviderModelSlug(value.model) &&
     (!Object.hasOwn(value, "catalog_account_fingerprint") ||
@@ -607,21 +593,12 @@ export function isProviderRequestData(value: unknown): value is ProviderRequestD
           : 1002
         : 1001) &&
     value.input.every((item) =>
-      isInput(item, withMemory || onboarding ? 256 * 1024 : researcherMessageLimit * 4),
+      isInput(item, withMemory ? 256 * 1024 : researcherMessageLimit * 4),
     ) &&
     Array.isArray(value.tools) &&
     value.tools.length <= 32 &&
     (value.tools as ProviderTool[]).filter((tool) => record(tool) && isMemoryTool(tool)).length ===
-      (!onboarding && value.operation === "direct_guidance" && value.instruction_version >= 6
-        ? 1
-        : 0) &&
-    (!onboarding ||
-      (value.tools.length === 1 &&
-        value.input.length >= 2 &&
-        value.input.length <= 500 &&
-        value.input[0]?.role === "user" &&
-        utf8Size(value.input[0].text) <= onboardingContextBytes &&
-        value.input.reduce((size, item) => size + utf8Size(item.text), 0) <= 256 * 1024)) &&
+      (value.operation === "direct_guidance" && value.instruction_version >= 6 ? 1 : 0) &&
     (value.operation !== "contribution_synthesis" ||
       (value.input.length <= 50 &&
         value.input.every(({ role }) => role === "user") &&
@@ -633,7 +610,6 @@ export function isProviderRequestData(value: unknown): value is ProviderRequestD
     value.tools.every(
       (tool) =>
         isTool(tool) &&
-        isOnboardingAdjustmentTool(tool) === onboarding &&
         (!isHandoffTool(tool) ||
           (value.operation === "direct_guidance" && Number(value.instruction_version) >= 4)) &&
         (!isPlanChangeTool(tool) ||
@@ -888,8 +864,6 @@ export type TransferEntry =
       readonly operation: ProviderOperation;
       readonly version: number;
     }
-  | { readonly kind: "onboarding_instructions"; readonly version: typeof onboardingGuidanceVersion }
-  | { readonly kind: "onboarding_context"; readonly reference: string }
   | { readonly kind: "memory_version"; readonly reference: string; readonly label?: string }
   | { readonly kind: "memory_message"; readonly reference: string; readonly label: string }
   | {
@@ -977,10 +951,6 @@ function isTransferEntry(value: unknown): value is TransferEntry {
             value.label,
           )))
     );
-  if (value.kind === "onboarding_instructions")
-    return exact(value, ["kind", "version"]) && value.version === onboardingGuidanceVersion;
-  if (value.kind === "onboarding_context")
-    return exact(value, ["kind", "reference"]) && isIdentifier(value.reference);
   if (value.kind === "instructions")
     return (
       exact(value, ["kind", "operation", "version"]) &&

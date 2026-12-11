@@ -573,7 +573,6 @@ const snapshot = (window: BrowserWindow): BootstrapSnapshot => {
       ? { navigateConversation: windowState.navigateConversation }
       : {}),
     ...(windowState ? { restoreLastProject: windowState.restoreLastProject } : {}),
-    ...(context.mode === "qualification" ? { onboardingGuidance: true as const } : {}),
     ...(bootstrapState === "storage_ready" ? { serviceGeneration: generation } : {}),
     version: 1,
     locale,
@@ -1198,7 +1197,6 @@ async function start(): Promise<void> {
   );
   const manager = connections.manager;
   providerDispatch = new ProviderDispatch(adapters, {
-    allowOnboarding: context.mode === "qualification",
     state: (connection) => manager.snapshot(connection)?.state,
     mayDispatchModel: (connection, model, effort, expectedAccount) =>
       manager.mayDispatchModel(connection, model, effort, expectedAccount),
@@ -1437,8 +1435,6 @@ async function start(): Promise<void> {
       (projectScope &&
         (windowState.researchProjectId !== projectScope.projectId ||
           windowState.researchSubscription !== projectScope.subscriptionId)) ||
-      ((request.operation === "onboarding.preview" || request.operation === "onboarding.confirm") &&
-        windowState.openConversation?.conversationId !== request.payload.conversationId) ||
       ((request.operation === "project.rename" || request.operation === "project.read") &&
         windowState.researchProjectId !== request.payload.projectId)
     ) {

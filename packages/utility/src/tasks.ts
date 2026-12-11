@@ -95,15 +95,6 @@ import {
 } from "./project-setup.js";
 import { memoryCalls, memoryTool } from "./memory-tool.js";
 import {
-  currentOnboardingInput,
-  onboardingAdjustment,
-  onboardingAdjustmentTool,
-  onboardingInstructions,
-  previewOnboarding,
-  type OnboardingRoute,
-} from "./onboarding-guidance.js";
-import { canonicalJson, onboardingGuidanceVersion, type OnboardingRequest } from "@ohtia/contracts";
-import {
   applyMemoryCalls,
   markMemoryReviews,
   memoryRejectionNotes,
@@ -524,52 +515,6 @@ export class TaskTransaction {
       this.context.resolveAgentConnection?.(agent) ?? "chatgpt",
     );
   }
-  private async onboardingRoute(): Promise<OnboardingRoute | undefined> {
-    const inference = await this.resolve("virgilio");
-    const { connection, resolved_model: model, resolved_effort: effort } = inference;
-    if (this.context.mode !== "qualification" || !model || (await this.inferenceBlock(inference)))
-      return;
-    const available = await availableInferenceModel(
-      this.db,
-      this.context.connections,
-      connection,
-      model,
-    );
-    if (!available || (effort !== null && !supportsEffort(available, effort))) return;
-    const account = this.context.connections.account(connection);
-    const preferences = await this.db
-      .selectFrom("agent_inference_preferences")
-      .select(["target", "revision"])
-      .where(
-        "target",
-        "in",
-        inference.resolution_source === "agent" ? ["virgilio"] : ["default", "virgilio"],
-      )
-      .orderBy("target")
-      .execute();
-    return {
-      connection,
-      model,
-      effort,
-      account: account.fingerprint ?? null,
-      accountRevision: account.revision ?? null,
-      preferences,
-    };
-  }
-  private onboarding(task: Pick<TaskRow, "id">) {
-    return this.db
-      .selectFrom("onboarding_guidance")
-      .selectAll()
-      .where("task_id", "=", task.id)
-      .executeTakeFirst();
-  }
-  async readOnboarding(request: OnboardingRequest, selectionAuthority: string) {
-    const route = await this.onboardingRoute();
-    const policy = operationPolicy("direct_guidance", 6, this.context.mode);
-    return route && policy
-      ? previewOnboarding(this.db, request, route, policy, selectionAuthority)
-      : failure("agent_unavailable");
-  }
   async agentConnection(agent: ReplyAgent): Promise<string> {
     return (await this.resolve(agent)).connection;
   }
@@ -689,38 +634,13 @@ export class TaskTransaction {
     conversationId: Uint8Array | null,
     content: string,
     recipient?: ReplyAgent,
-    onboarding = false,
   ): Promise<Outcome<null>> {
     const destination = await this.destination(projectId, recipient);
     if (!destination) return failure("service_unavailable");
     const { policy } = destination;
     if (Buffer.byteLength(content, "utf8") > policy.max_input_bytes)
       return failure("input_too_large");
-    const replies = conversationId
-      ? await this.db
-          .selectFrom("tasks as t")
-          .leftJoin("onboarding_guidance as g", "g.task_id", "t.id")
-          .select(["t.operation", "t.state", "t.blocking_reason", "g.task_id as onboardingTask"])
-          .where("t.conversation_id", "=", conversationId)
-          .where("t.kind", "=", "reply")
-          .where("t.state", "in", ["queued", "blocked", "running", "cancelling"])
-          .execute()
-      : [];
-    if (
-      replies.some((reply) => {
-        const scoped = reply.onboardingTask !== null;
-        return (onboarding || scoped) && !(scoped && reply.blocking_reason === "input_changed");
-      })
-    )
-      return {
-        ok: false,
-        error: {
-          code: "conversation_busy",
-          nextAction: "retry_later",
-          parameters: { reason: "reply_active" },
-        },
-      };
-    const pending = replies.find(({ state }) => state === "queued" || state === "blocked");
+    const pending = conversationId ? await this.waiting(conversationId) : undefined;
     const count = await this.db
       .selectFrom("tasks")
       .select(({ fn }) => fn.countAll<number>().as("count"))
@@ -1646,7 +1566,7 @@ export class TaskTransaction {
     position: number,
     operationId: string,
     recipient?: ReplyAgent,
-  ): Promise<Uint8Array> {
+  ): Promise<void> {
     const project = await this.db
       .selectFrom("projects")
       .selectAll()
@@ -1664,11 +1584,10 @@ export class TaskTransaction {
         ? "restart_paused"
         : await this.inferenceBlock(inference);
     if (old) await this.change(old, { state: "cancelled", blocking_reason: null });
-    const taskId = newId();
     await this.db
       .insertInto("tasks")
       .values({
-        id: taskId,
+        id: newId(),
         project_id: projectId,
         conversation_id: conversationId,
         input_through_position: position,
@@ -1690,12 +1609,10 @@ export class TaskTransaction {
         updated_at: this.now,
       })
       .execute();
-    return taskId;
   }
   private async replaceWaiting(conversation: Uint8Array, includedPosition?: number): Promise<void> {
     const old = await this.waiting(conversation);
     if (!old) return;
-    if (await this.onboarding(old)) return;
     const reason = old.blocking_reason ?? (await this.inferenceBlock(old));
     await this.change(old, { state: "cancelled", blocking_reason: null });
     await this.db
@@ -1903,7 +1820,6 @@ export class TaskTransaction {
         receipt.command === "task.tryAgain" ||
         receipt.command === "conversation.start" ||
         receipt.command === "message.append" ||
-        receipt.command === "onboarding.confirm" ||
         (receipt.command === "development.sendToJosefa" &&
           this.context.mode === "development" &&
           task.operation === "search_strategy_planning"))
@@ -2143,7 +2059,6 @@ export class TaskTransaction {
     }
     if (command === "synthesis.tryAgain") return this.retrySynthesis(task, operationId);
     if (task.kind === "synthesis") return failure("task_not_retryable");
-    if (await this.onboarding(task)) return failure("task_not_retryable");
     const isConsultation = task.kind === "consultation";
     const delegated = delegatedTask(task);
     if (command.startsWith("contribution.") !== delegated) return failure("task_not_retryable");
@@ -2647,19 +2562,6 @@ export class TaskTransaction {
         await this.change(task, { state: "blocked", blocking_reason: "configuration_unavailable" });
         continue;
       }
-      const onboarding = await this.onboarding(task);
-      const onboardingRoute = onboarding ? await this.onboardingRoute() : undefined;
-      const scopedInput =
-        onboarding &&
-        onboardingRoute &&
-        onboardingRoute.connection === task.connection &&
-        onboardingRoute.model === model
-          ? await currentOnboardingInput(this.db, onboarding, onboardingRoute)
-          : undefined;
-      if (onboarding && !scopedInput) {
-        await this.change(task, { state: "blocked", blocking_reason: "input_changed" });
-        continue;
-      }
       const effort =
         task.resolved_effort && listed && supportsEffort(listed, task.resolved_effort)
           ? task.resolved_effort
@@ -2671,7 +2573,6 @@ export class TaskTransaction {
         .where("id", "=", task.conversation_id)
         .executeTakeFirstOrThrow();
       const suggestTitle =
-        !onboarding &&
         task.kind === "reply" &&
         conversation.automatic_title_eligible === 1 &&
         conversation.title === null &&
@@ -2698,7 +2599,7 @@ export class TaskTransaction {
             .executeTakeFirst())
         );
       const messages =
-        onboarding || task.input_through_position === null
+        task.input_through_position === null
           ? []
           : await this.db
               .selectFrom("messages")
@@ -2711,7 +2612,7 @@ export class TaskTransaction {
               .execute();
       const agent = replyAgent(task.operation);
       const handoffs =
-        !onboarding && task.kind === "reply" && task.input_through_position !== null
+        task.kind === "reply" && task.input_through_position !== null
           ? await this.db
               .selectFrom("handoffs")
               .selectAll()
@@ -2850,19 +2751,17 @@ export class TaskTransaction {
         },
       );
       const enabledConsultations =
-        !onboarding &&
         task.kind === "reply" &&
         task.operation === "direct_guidance" &&
         task.instruction_version >= 2
           ? consultableAgents(this.context.mode)
           : [];
       const planCapable =
-        !onboarding &&
         task.kind === "reply" &&
         task.operation === "direct_guidance" &&
         task.instruction_version >= 3;
       const activePlan =
-        !onboarding && task.operation === "direct_guidance"
+        task.operation === "direct_guidance"
           ? await unfinishedPlan(this.db, task.conversation_id)
           : undefined;
       const changeCapable = planCapable && task.instruction_version >= 5;
@@ -2924,7 +2823,7 @@ export class TaskTransaction {
           });
         }
       }
-      if (!onboarding && task.operation === "direct_guidance") {
+      if (task.operation === "direct_guidance") {
         const handoffProposals = await this.db
           .selectFrom("handoffs as h")
           .innerJoin("attempts as a", "a.id", "h.proposed_by_attempt_id")
@@ -2947,7 +2846,6 @@ export class TaskTransaction {
         }
       }
       const canHandoff =
-        !onboarding &&
         planCapable &&
         task.instruction_version >= 4 &&
         conversation.agent_id === "virgilio" &&
@@ -2989,10 +2887,9 @@ export class TaskTransaction {
               },
             )
           : policy.instructions;
-      const memory =
-        !onboarding && receivesProjectMemory(policy)
-          ? await projectMemoryInput(this.db, task.project_id, memoryCapable)
-          : undefined;
+      const memory = receivesProjectMemory(policy)
+        ? await projectMemoryInput(this.db, task.project_id, memoryCapable)
+        : undefined;
       const contributionInput =
         task.kind === "contribution" && contribution
           ? await planInput(this.db, contribution, policy, memory)
@@ -3009,32 +2906,30 @@ export class TaskTransaction {
       const plan = owner ? await acceptedPlan(this.db, owner.intervention_id) : undefined;
       if (owner && !plan) throw new Error("Synthesis lacks its accepted plan.");
       const synthesis = plan && owner && task.operation === "contribution_synthesis";
-      const baseInput =
-        scopedInput ??
-        (contributionOverflow
-          ? undefined
-          : synthesis
-            ? await synthesisInput(this.db, plan, owner, policy, memory)
-            : buildInput(
-                policy,
-                (plan ? await legacySynthesisInput(this.db, plan) : contributionInput) ??
-                  (contribution
-                    ? [
-                        {
-                          role: "user",
-                          reference: identifier(contribution.id),
-                          text: consultationInput(contribution.request),
-                          transferKind: "consultation_request",
-                        },
-                      ]
-                    : inputMessages),
-                {
-                  reference: identifier(conversation.id),
-                  revision: conversation.revision,
-                },
-                notes,
-                memory,
-              ));
+      const baseInput = contributionOverflow
+        ? undefined
+        : synthesis
+          ? await synthesisInput(this.db, plan, owner, policy, memory)
+          : buildInput(
+              policy,
+              (plan ? await legacySynthesisInput(this.db, plan) : contributionInput) ??
+                (contribution
+                  ? [
+                      {
+                        role: "user",
+                        reference: identifier(contribution.id),
+                        text: consultationInput(contribution.request),
+                        transferKind: "consultation_request",
+                      },
+                    ]
+                  : inputMessages),
+              {
+                reference: identifier(conversation.id),
+                revision: conversation.revision,
+              },
+              notes,
+              memory,
+            );
       const built =
         baseInput && activePlan
           ? {
@@ -3152,15 +3047,11 @@ export class TaskTransaction {
             model,
             ...(effort ? { effort } : {}),
             ...(catalogAccount ? { catalog_account_fingerprint: catalogAccount } : {}),
-            ...(onboarding ? { onboarding_intent: onboardingGuidanceVersion } : {}),
-            instructions: onboarding
-              ? onboardingInstructions
-              : suggestTitle
-                ? instructions + conversationTitleInstructionSuffix(policy.operation)
-                : instructions,
+            instructions: suggestTitle
+              ? instructions + conversationTitleInstructionSuffix(policy.operation)
+              : instructions,
             input: built.input,
             tools: [
-              ...(onboarding ? [onboardingAdjustmentTool] : []),
               ...(task.operation === "project_setup" ? [setupTool] : []),
               ...(!activePlan && enabledConsultations.length
                 ? [
@@ -3322,21 +3213,13 @@ export class TaskTransaction {
     // acknowledge cessation. Keep received partial text, never publish it as a complete reply.
     const accepted = task.operation === "project_setup" ? acceptedSetupCalls(calls) : [];
     const manifest = JSON.parse(attempt.transfer_manifest ?? "[]") as TransferEntry[];
-    const onboarding = await this.onboarding(task);
-    const adjustment = onboarding && onboardingAdjustment(calls);
     const updates =
-      !onboarding && task.operation === "direct_guidance" && task.instruction_version >= 6
+      task.operation === "direct_guidance" && task.instruction_version >= 6
         ? memoryCalls(calls)
         : [];
     const hasMemoryChanges = updates.some((changes) => changes.length > 0);
     const policy = operationPolicy(task.operation, task.policy_version, this.context.mode);
-    // The attempt was already authorized. Current provider availability governs future sends.
-    const scopedResult =
-      onboarding &&
-      event.result.status === "completed" &&
-      (await currentOnboardingInput(this.db, onboarding));
     const planBinding =
-      !onboarding &&
       task.operation === "direct_guidance" &&
       task.instruction_version >= 5 &&
       attempt.transfer_manifest
@@ -3351,7 +3234,6 @@ export class TaskTransaction {
         ? readPlanChange(calls, Math.min(policy.max_output_bytes, 160 * 1024))
         : undefined;
     let handoff =
-      !onboarding &&
       !planBinding &&
       task.kind === "reply" &&
       task.operation === "direct_guidance" &&
@@ -3365,7 +3247,6 @@ export class TaskTransaction {
     )
       handoff = { invalid: "conversation_busy" };
     const proposedPlan =
-      !onboarding &&
       !planBinding &&
       !handoff &&
       task.operation === "direct_guidance" &&
@@ -3373,7 +3254,6 @@ export class TaskTransaction {
         ? readPlanProposal(calls, identifier(task.conversation_id))
         : undefined;
     const consultation =
-      !onboarding &&
       !planBinding &&
       !handoff &&
       !proposedPlan &&
@@ -3388,22 +3268,15 @@ export class TaskTransaction {
           ? event.result
           : { status: "cancelled" }
         : event.result.status === "completed" &&
-            onboarding &&
-            (!scopedResult ||
-              adjustment === undefined ||
-              event.result.conversation_title !== undefined)
-          ? { status: "failed", reason: "invalid_output", dispatched: true }
-          : event.result.status === "completed" &&
-              !text &&
-              !adjustment &&
-              !accepted.length &&
-              !hasMemoryChanges &&
-              !consultation &&
-              !proposedPlan &&
-              !redirection &&
-              !handoff
-            ? { status: "failed", reason: "empty_reply", dispatched: true }
-            : event.result;
+            !text &&
+            !accepted.length &&
+            !hasMemoryChanges &&
+            !consultation &&
+            !proposedPlan &&
+            !redirection &&
+            !handoff
+          ? { status: "failed", reason: "empty_reply", dispatched: true }
+          : event.result;
     const notDispatched =
       (result.status === "failed" && !result.dispatched) ||
       (event.result.status === "failed" && !event.result.dispatched) ||
@@ -3452,30 +3325,6 @@ export class TaskTransaction {
       })
       .where("id", "=", attempt.id)
       .execute();
-    if (onboarding && adjustment && state === "completed" && !notDispatched) {
-      const id = newId();
-      await this.db
-        .insertInto("onboarding_guidance_adjustments")
-        .values({
-          id,
-          task_id: task.id,
-          attempt_id: attempt.id,
-          proposal: canonicalJson(adjustment),
-        })
-        .execute();
-      if (adjustment.target !== "focus")
-        await this.db
-          .insertInto("thesis_profile_proposals")
-          .values({
-            id,
-            project_id: task.project_id,
-            attempt_id: attempt.id,
-            base_revision_id: onboarding.profile_revision_id,
-            field: adjustment.target,
-            proposed_value: canonicalJson(adjustment.value),
-          })
-          .execute();
-    }
     if (!notDispatched) await recordEndUsage(this.db, attempt, this.now);
     if (delegatedTask(task))
       await this.settleDelegatedAttempt(

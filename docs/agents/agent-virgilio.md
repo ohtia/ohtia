@@ -107,8 +107,6 @@ Each operation has a versioned policy, instruction and output contract under [AD
 
 In confirmed projects, `direct_guidance` uses the [shared thesis route](../epics/EPIC-003-research-agents/epic.md#spec-003-044-thesis-route-in-agent-instructions) to relate suggestions to the researcher’s starting point, available material and prerequisites.
 
-[Bounded Onboarding guidance](virgilio-onboarding-guidance.md) uses the same execution policy with a researcher-approved transfer and a dedicated adjustment proposal contract.
-
 ### Set up a project
 
 **Operation:** `project_setup`.
